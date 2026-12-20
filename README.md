@@ -12,7 +12,7 @@
 
 ## 为什么 Gemini 网页版越聊越卡？
 
-基于对真实对话页面的 DOM 与样式分析，主要瓶颈集中在以下几点：
+基于对真实对话页面的 DOM 与样式实测，主要瓶颈集中在以下几点：
 
 1. **主对话区无虚拟滚动**：`<infinite-scroller>` 仅向上懒加载历史轮次，滚出屏幕数万像素的节点仍 100% 滞留在 DOM 树中（20 轮含公式/代码的对话即可超过 14,000 个 DOM 节点）。
 2. **含代码块的轮次禁用了 `content-visibility: auto`**：官方为部分轮次加了 `.turn-content-visibility`，但包含 `<code-block>` 的轮次未启用该优化，且代码块顶栏使用 `position: sticky`，导致技术类对话渲染压力翻倍。
@@ -22,28 +22,30 @@
 
 ---
 
-## 优化功能
+## 核心特性（v2.1.0）
 
-- **左侧会话栏加速**：固定标题右侧留白消灭 Hover 重排 + 滚动期间自动冻结子项 Hover 命中测试（停滚 140ms 后自动恢复）+ 每条会话启用 `content-visibility: auto` + 移除粘性渐变遮罩。
-- **左右双区渲染隔离**：对 `bard-sidenav` 与 `chat-window` 分别应用 `contain: layout style paint`，滚动互不牵连。
-- **主对话区屏外隔离**：解除代码块顶栏 `sticky`，为除最后一轮外的所有 `.conversation-container` 补齐 `content-visibility: auto`，并为块级公式添加局部 `contain`。
-- **跳过隐藏 MathML 布局**：隐藏 `.katex-mathml`（不删除 Angular DOM 节点，零状态破坏）。
-- **早期历史轮次自动折叠**：默认保留最近 6 轮展开，更早轮次折叠为带提问摘要的单行条，点击可单独展开或收起。
-- **禁用大面积模糊滤镜**：去掉昂贵的 `backdrop-filter` 与输入框高斯模糊。
-- **零侵入设计**：仅监听对话容器直接子节点的 `childList` 变化（AI 流式输出时 0 回调）；全程不使用 `innerHTML`，兼容 Google Trusted Types 安全策略。
+- **增量零冗余 DOM 更新**：基于 `WeakMap` 精确追踪每轮状态，新增回答时不对已折叠的旧轮次执行任何重复 DOM 写入；读写分离批量记录每轮实测高度（`--gp-turn-h`），减少滚动高度跳动。
+- **折叠仍支持 `Ctrl+F` 全文搜索**：在 Chrome / Edge 等支持 `hidden="until-found"` 与 `beforematch` 的浏览器中，折叠轮次既跳过布局/绘制，又能直接被浏览器 `Ctrl+F` 命中并自动展开对应轮次。
+- **三档一键预设模式**：
+  - **兼容模式**：仅做屏外渲染隔离与侧边栏加速，不自动折叠、保留 MathML。
+  - **均衡模式（默认推荐）**：侧边栏加速 + 主对话区隔离 + 自动折叠早期轮次（保留最近 6 轮、支持 `Ctrl+F` 自动展开）+ 禁用大面积模糊，默认保留 MathML 不影响公式复制与读屏。
+  - **极限模式**：进一步开启侧边栏滚动期间冻结指针事件、隐藏 `.katex-mathml`、保留最近 4 轮。
+- **不破坏正常点击与键盘操作**：主对话区与默认模式下的侧边栏滚动均不再禁止点击；折叠条使用原生 `<button>` 并维护 `aria-expanded`，支持 `Tab` 聚焦与键盘展开/收起。
+- **左侧会话栏专属加速**：固定标题右侧留白消灭 Hover 重排 + 屏外 `content-visibility: auto` + 隐藏粘性渐变遮罩 + 左右双区 `contain: layout style paint` 隔离。
+- **低开销事件驱动与兼容性诊断**：基于 History API、`popstate` 与 `visibilitychange` 响应切换（标签页切入后台自动暂停兜底检查），流式输出期间 0 回调；兼容 Google Trusted Types 安全策略；面板内置选择器兼容性提示与上次处理耗时统计。
 
 ---
 
-## 使用说明
+## 本地校验
 
-安装后刷新 `https://gemini.google.com`，页面右下角会出现 **`⚡ 防卡顿 v2`** 悬浮按钮，点击可展开控制面板：
+```bash
+node scripts/verify.mjs
+```
 
-- 随时独立开关各项优化
-- 调整自动折叠保留的最近轮数（4 / 6 / 8 / 10 / 15 / 20 轮）
-- 一键收起早期轮次 / 临时全部展开
-- 查看当前页已挂载轮数、侧边栏会话条数、总 DOM 节点数、公式数与代码块数
-
-> **提示**：如果你需要用鼠标手动拖选数学公式并依赖 MathML 复制源码，可在面板中关闭“跳过隐藏公式 MathML 布局”（使用 Gemini 自带的复制按钮不受影响）。
+该脚本会检查：
+1. JavaScript 语法正确性
+2. UserScript 元数据完整性与 Trusted Types 安全性（禁止 `innerHTML` / `outerHTML` / `insertAdjacentHTML` / `eval`）
+3. 模拟 100 轮对话增量更新回归测试（验证新增第 101 轮时原有 94 个已折叠轮次 DOM 变更次数为 `0`、本会话全展开不被新轮次打断、折叠按钮设置同步等）
 
 ## License
 
