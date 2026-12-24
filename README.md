@@ -6,7 +6,7 @@
 
 先在浏览器安装 [Tampermonkey](https://www.tampermonkey.net/) 或 [Violentmonkey](https://violentmonkey.github.io/) 扩展，然后点击下方链接即可一键安装并支持自动更新：
 
-👉 **[点此安装 gemini-perf-booster.user.js](https://raw.githubusercontent.com/osuphi/gemini-web-perf-booster/main/gemini-perf-booster.user.js)**
+👉 **[点此安装 ai-chat-perf-booster.user.js](https://raw.githubusercontent.com/osuphi/ai-chat-perf-booster/main/ai-chat-perf-booster.user.js)**
 
 ---
 

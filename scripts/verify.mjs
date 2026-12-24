@@ -4,11 +4,11 @@ import path from 'node:path';
 import vm from 'node:vm';
 
 const rootDir = path.resolve(import.meta.dirname, '..');
-const scriptPath = path.join(rootDir, 'gemini-perf-booster.user.js');
+const scriptPath = path.join(rootDir, 'ai-chat-perf-booster.user.js');
 const source = fs.readFileSync(scriptPath, 'utf8');
 
 // 1. 基础语法校验
-new vm.Script(source, { filename: 'gemini-perf-booster.user.js' });
+new vm.Script(source, { filename: 'ai-chat-perf-booster.user.js' });
 console.log('✓ Syntax check passed');
 
 // 2. 元数据与 Trusted Types 安全校验
