@@ -2,9 +2,9 @@
 // @name         AI 网页版长对话防卡顿优化器（Gemini & ChatGPT）
 // @name:en      AI Chat Web Performance Booster (Gemini & ChatGPT)
 // @namespace    https://github.com/osuphi/gemini-web-perf-booster
-// @version      3.1.0
-// @description  深度优化 Gemini 与 ChatGPT 网页版长对话、数学公式及侧边栏滚动卡顿：纯 CSS 零重排块级虚拟渲染（样式重算提速 5~8 倍、消除滚动长帧）、拦截 OpenAI currentCSSZoom 强制重排与 KaTeX 警告风暴、支持 Ctrl+F 自动展开的折叠（hidden="until-found"）、侧边栏防 Hover 重排及可视化胶囊开关面板
-// @description:en Fix Gemini & ChatGPT web lag in long conversations, heavy KaTeX math threads, and sidebar scrolling with zero-reflow CSS block/turn virtualization, currentCSSZoom reflow guard, incremental DOM updates, Ctrl+F searchable folding (hidden="until-found"), KaTeX warning storm suppression, and preset modes.
+// @version      3.2.0
+// @description  深度优化 Gemini 与 ChatGPT 网页版长对话、数学公式及侧边栏滚动卡顿：Gemini 增量零冗余轮次虚拟化与侧边栏防重排；ChatGPT 拦截 OpenAI currentCSSZoom 强制重排与 KaTeX 警告风暴、移除滚动区模糊与 ScrollTimeline 动画、支持 Ctrl+F 自动展开的超长回复折叠（hidden="until-found"）及三档优化预设
+// @description:en Fix Gemini & ChatGPT web lag in long conversations, heavy KaTeX math threads, and sidebar scrolling with currentCSSZoom reflow guard, KaTeX warning storm suppression, compositor-friendly scrolling, Ctrl+F searchable folding (hidden="until-found"), and preset modes.
 // @author       osuphi
 // @license      MIT
 // @match        https://gemini.google.com/*
@@ -33,7 +33,7 @@
   const IS_CHATGPT = /(?:^|\.|\/\/)(?:chatgpt\.com|chat\.openai\.com)(?:\/|$|:)/i.test(HOST_STR);
   const SITE = IS_CHATGPT ? 'chatgpt' : 'gemini';
 
-  const STORAGE_KEY = IS_CHATGPT ? 'chatgpt_perf_booster_cfg_v3' : 'gemini_perf_booster_cfg_v2';
+  const STORAGE_KEY = IS_CHATGPT ? 'chatgpt_perf_booster_cfg_v4' : 'gemini_perf_booster_cfg_v2';
 
   // 集中管理各站点选择器，便于前端改版时快速适配与诊断
   const GEMINI_SELECTORS = {
@@ -65,21 +65,21 @@
     ? {
         compat: {
           optimizeSidenav: true,
-          freezeSidenavHoverOnScroll: false,
-          enableContentVisibility: true,
+          freezeSidenavHoverOnScroll: true, // ChatGPT 下表示拦截 currentCSSZoom 强制重排
+          enableContentVisibility: false, // ChatGPT 默认关闭逐块 content-visibility，避免滚动解锁触发 518617.js ResizeObserver 掉帧
           autoCollapse: false,
-          keepRecent: 48, // ChatGPT 下表示超长回复折叠阈值（块数）
+          keepRecent: 60, // ChatGPT 下表示超长回复折叠阈值（块数）
           hideKatexMathml: false,
-          disableHeavyFx: false,
+          disableHeavyFx: true,
           suppressKatexWarn: true,
           blockTelemetry: true,
         },
         balanced: {
           optimizeSidenav: true,
-          freezeSidenavHoverOnScroll: true, // ChatGPT 下表示开启 currentCSSZoom 强制重排防护
-          enableContentVisibility: true,
-          autoCollapse: false,
-          keepRecent: 48,
+          freezeSidenavHoverOnScroll: true,
+          enableContentVisibility: false,
+          autoCollapse: true,
+          keepRecent: 60,
           hideKatexMathml: false,
           disableHeavyFx: true,
           suppressKatexWarn: true,
@@ -88,7 +88,7 @@
         extreme: {
           optimizeSidenav: true,
           freezeSidenavHoverOnScroll: true,
-          enableContentVisibility: true,
+          enableContentVisibility: false,
           autoCollapse: true,
           keepRecent: 36,
           hideKatexMathml: true,
@@ -632,14 +632,28 @@
           display: none !important;
         }
 
-        /* ================= ChatGPT 4. 精简高开销模糊滤镜与平滑滚动 ================= */
+        /* ================= ChatGPT 4. 精简高开销模糊滤镜、ScrollTimeline 动画与平滑滚动 ================= */
         html.gp-opt-fx [data-dil-response] *,
         html.gp-opt-fx [data-virtualized-turn] * {
           scroll-behavior: auto !important;
         }
-        html.gp-opt-fx .thread-scroll-container [class*="backdrop-blur"] {
+        html.gp-opt-fx .thread-scroll-container *,
+        html.gp-opt-fx [data-thread-scroll-footer],
+        html.gp-opt-fx [data-thread-scroll-footer] * {
           backdrop-filter: none !important;
           -webkit-backdrop-filter: none !important;
+        }
+        html.gp-opt-fx .vertical-scroll-fade-mask,
+        html.gp-opt-fx .vertical-scroll-fade-mask-top,
+        html.gp-opt-fx .vertical-scroll-fade-mask-bottom,
+        html.gp-opt-fx .horizontal-scroll-fade-mask {
+          animation: none !important;
+          animation-timeline: auto !important;
+          mask: none !important;
+          -webkit-mask: none !important;
+        }
+        html.gp-opt-fx .katex-display {
+          contain: layout style !important;
         }
 
         /* ================= ChatGPT 5. 超长回复折叠机制 ================= */
@@ -1190,10 +1204,20 @@
   // =========================================================================
   const CG_PREVIEW_BLOCKS = 6;
 
+  function getActiveChatGptScrollContainer() {
+    const all = Array.from(document.querySelectorAll(CHATGPT_SELECTORS.mainScroller));
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].scrollHeight > 0 || all[i].clientHeight > 0) return all[i];
+    }
+    return all[0] || document.querySelector(CHATGPT_SELECTORS.fallbackMainScroller);
+  }
+
   function getChatGptResponseContainers() {
-    const dil = Array.from(document.querySelectorAll(CHATGPT_SELECTORS.dilResponse));
+    const sc = getActiveChatGptScrollContainer();
+    const root = sc || document;
+    const dil = Array.from(root.querySelectorAll(CHATGPT_SELECTORS.dilResponse));
     if (dil.length > 0) return dil;
-    return Array.from(document.querySelectorAll(CHATGPT_SELECTORS.classicMarkdown));
+    return Array.from(root.querySelectorAll(CHATGPT_SELECTORS.classicMarkdown));
   }
 
   function ensureChatGptBeforeMatch(container) {
@@ -1405,10 +1429,7 @@
       }
       return;
     }
-    const target =
-      document.querySelector(CHATGPT_SELECTORS.mainScroller) ||
-      document.querySelector(CHATGPT_SELECTORS.fallbackMainScroller) ||
-      document.body;
+    const target = getActiveChatGptScrollContainer() || document.body;
     if (!target || typeof MutationObserver !== 'function') return;
     if (chatgptScrollObserver && chatgptObservedRoot === target && target.isConnected) return;
 
@@ -1539,24 +1560,23 @@
           }
         }
       }
-      const virtCount = cfg.enableContentVisibility ? Math.max(0, totalBlocks - (hiddenBlocks || 0)) : 0;
       const fabText =
         collapsedResp > 0
-          ? `⚡ ${virtCount} 块 · 已折叠 ${collapsedResp} 条`
-          : totalBlocks > 0
-            ? `⚡ ${virtCount} 块已虚拟化`
-            : '⚡ 防卡顿 v3.1';
+          ? `⚡ 已折叠 ${collapsedResp} 条长文 (${hiddenBlocks || 0} 块)`
+          : runtimeStats.suppressedWarns > 0 || runtimeStats.guardedZoomReads > 0
+            ? `⚡ 护航中 · 拦 ${runtimeStats.suppressedWarns} 警`
+            : '⚡ 防卡顿 v3.2';
       if (ui.fabBtn.textContent !== fabText) ui.fabBtn.textContent = fabText;
 
       if (panelOpen && ui.statsEl) {
         const domCount = document.querySelectorAll('*').length;
         const katexCount = document.querySelectorAll(CHATGPT_SELECTORS.katex).length;
-        const sc = document.querySelector(CHATGPT_SELECTORS.mainScroller);
+        const sc = getActiveChatGptScrollContainer();
         const hInfo = sc && sc.scrollHeight ? `${Math.round(sc.scrollHeight / 1000)}k px` : '--';
         const searchHint = SUPPORTS_UNTIL_FOUND ? '支持 Ctrl+F 自动展开' : '降级隐藏模式';
         ui.statsEl.textContent =
           `ChatGPT 模式 | ${searchHint}\n` +
-          `内容块：${totalBlocks}（虚拟化 ${virtCount} / 折叠 ${hiddenBlocks || 0}）| 总高 ${hInfo}\n` +
+          `当前视图块：${totalBlocks}（已折叠 ${hiddenBlocks || 0}）| 总高 ${hInfo}\n` +
           `DOM：${domCount.toLocaleString()} | KaTeX：${katexCount} | 拦截警告：${runtimeStats.suppressedWarns}\n` +
           `防护重排：${runtimeStats.guardedZoomReads} 次 | 上次处理：${lastProcessMs.toFixed(1)} ms`;
 
@@ -1588,7 +1608,7 @@
 
     let fabText;
     if (total === 0) {
-      fabText = '⚡ 防卡顿 v3.1';
+      fabText = '⚡ 防卡顿 v3.2';
     } else if (sessionExpandedAll) {
       fabText = `⚡ 全展开 (${total} 轮)`;
     } else if (collapsed > 0) {
@@ -1694,7 +1714,7 @@
     const fabBtn = document.createElement('button');
     fabBtn.id = 'gp-fab';
     fabBtn.type = 'button';
-    fabBtn.textContent = '⚡ 防卡顿 v3.1';
+    fabBtn.textContent = '⚡ 防卡顿 v3.2';
     fabBtn.addEventListener('click', () => togglePanel());
 
     const panelEl = document.createElement('div');
@@ -1703,7 +1723,7 @@
     const title = document.createElement('div');
     title.className = 'gp-panel-title';
     const titleSpan = document.createElement('span');
-    titleSpan.textContent = IS_CHATGPT ? 'ChatGPT 防卡顿优化 v3.1' : 'Gemini 防卡顿优化 v3.1';
+    titleSpan.textContent = IS_CHATGPT ? 'ChatGPT 防卡顿优化 v3.2' : 'Gemini 防卡顿优化 v3.2';
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'gp-close-btn';
@@ -1781,7 +1801,7 @@
     );
 
     const cvToggle = createToggleRow(
-      IS_CHATGPT ? '块级虚拟渲染 (核心零重排加速)' : '主对话区隔离 (含代码块/公式)',
+      IS_CHATGPT ? '逐块 content-visibility (实验，滚动易抖)' : '主对话区隔离 (含代码块/公式)',
       cfg.enableContentVisibility,
       (val) => {
         cfg.enableContentVisibility = val;
@@ -1842,7 +1862,7 @@
     const keepSpan = document.createElement('span');
     keepSpan.textContent = IS_CHATGPT ? '超长回复折叠阈值' : '保留最近展开轮数';
     const keepSelect = document.createElement('select');
-    const keepValues = IS_CHATGPT ? [24, 36, 48, 80, 120] : [4, 6, 8, 10, 15, 20];
+    const keepValues = IS_CHATGPT ? [24, 36, 48, 60, 80, 120] : [4, 6, 8, 10, 15, 20];
     keepValues.forEach((n) => {
       const opt = document.createElement('option');
       opt.value = String(n);
@@ -1850,7 +1870,7 @@
       keepSelect.appendChild(opt);
     });
     keepSelect.addEventListener('change', () => {
-      cfg.keepRecent = Number(keepSelect.value) || (IS_CHATGPT ? 48 : 6);
+      cfg.keepRecent = Number(keepSelect.value) || (IS_CHATGPT ? 60 : 6);
       sessionExpandedAll = false;
       onOptionChanged();
       processCurrentSite({ resetPins: true });

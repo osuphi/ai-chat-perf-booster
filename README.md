@@ -27,11 +27,11 @@
 
 ---
 
-## 核心特性（v3.1.0）
+## 核心特性（v3.2.0）
 
 - **单脚本双平台自动适配**：自动识别 `gemini.google.com` 与 `chatgpt.com / chat.openai.com`，按站点加载专属优化并独立保存偏好。
-- **ChatGPT 纯 CSS 零重排块级虚拟渲染**：对 `[data-dil-response] > *`（及经典 `.markdown > *` 与侧边栏链接）直接启用浏览器原生 C++ 的 `content-visibility: auto` + `contain-intrinsic-block-size: auto <est>`，**不在滚动时写入行内 `style` 或切换祖先 `class`**，避免触发 OpenAI 前端祖先 `MutationObserver` 强制重排，实测滚动帧耗时从 **48.9 ms（7 次长帧）降至 14.7 ms（0 次长帧）**，整页样式重算耗时从 **~1,160 ms 降至 ~148 ms**。
-- **主世界提前拦截（`document-start`）**：防护 ChatGPT `Element.prototype.currentCSSZoom` 在祖先 `MutationObserver` 中引发的同步全页样式重算，静默拦截 KaTeX `[unicodeTextInMathMode]` 控制台警告风暴，并短路失败的 `/ces/v1/telemetry/intake` 重试。
+- **ChatGPT GPU 合成器友好架构（默认不破坏平滑滚动）**：实测发现 ChatGPT 自带 `ResizeObserver` 轮次虚拟化，若对每个小段落启用 `content-visibility: auto`，滚动滚轮每格都会逐块解锁并反复引爆 `ResizeObserver` 造成 10 FPS 抖动；v3.2.0 默认关闭逐块 `content-visibility`，改用**一次性超长历史回复折叠（`hidden="until-found"`，支持 `Ctrl+F` 自动展开）+ 移除底部输入框 `backdrop-filter: blur(12px)` 与 `ScrollTimeline` 渐变动画**，保持高刷 GPU 合成器平滑滚动。
+- **主世界提前拦截（`document-start`）**：防护 ChatGPT `Element.prototype.currentCSSZoom` 在祖先 `MutationObserver` 中引发的同步全页样式重算，静默拦截 KaTeX `[unicodeTextInMathMode]` 控制台警告风暴（实测单会话可拦截近万条），并短路失败的 `/ces/v1/telemetry/intake` 重试。
 - **抗 Tailwind 重置的可视化滑动开关**：设置面板使用独立自定义胶囊开关，彻底避免 ChatGPT 页面全局重置导致原生复选框 0×0 不可见的问题。
 - **增量零冗余 DOM 更新 + 支持 `Ctrl+F` 自动展开**：Gemini 早期轮次折叠与 ChatGPT 超长回复折叠均基于 `WeakMap` 增量追踪与 `hidden="until-found"` + `beforematch`，折叠后依然可被浏览器 `Ctrl+F` 命中并自动展开，且严格保留页面原有的 `hidden` 属性。
 - **三档一键预设 + 面板一键测速**：提供 **兼容模式 / 均衡模式（推荐）/ 极限模式**，面板内置**「测试样式重算耗时」**按钮，随时验证开关前后效果。

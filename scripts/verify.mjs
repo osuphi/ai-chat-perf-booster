@@ -712,9 +712,21 @@ console.log('✓ Dynamic collapsed children & observer lifecycle regression test
     return origQuery.call(this, sel);
   };
 
+  // 模拟 ChatGPT 的双容器结构：第 0 个为 0x0 隐藏缓存容器，第 1 个为当前可见主滚动容器
+  const ghostSc = new FakeElement('div');
+  ghostSc.className = 'thread-scroll-container';
+  ghostSc.scrollHeight = 0;
+  ghostSc.clientHeight = 0;
+  const ghostResp = new FakeElement('div');
+  ghostResp.setAttribute('data-dil-response', '');
+  for (let i = 0; i < 80; i++) ghostResp.appendChild(new FakeElement('p'));
+  ghostSc.appendChild(ghostResp);
+  cgDoc.body.appendChild(ghostSc);
+
   const sc = new FakeElement('div');
   sc.className = 'thread-scroll-container';
   sc.scrollHeight = 118000;
+  sc.clientHeight = 960;
   cgDoc.body.appendChild(sc);
 
   // 构造 2 条回复：第 1 条为 60 块超长回复（含 1 个页面自带 hidden="" 节点），第 2 条为最新回复（10 块）
@@ -804,38 +816,44 @@ console.log('✓ Dynamic collapsed children & observer lifecycle regression test
 
   vm.runInNewContext(source, cgSandbox);
 
-  // 4a. 注入了 ChatGPT 纯 CSS 零重排块级 content-visibility 规则（不含 .gp-scrolling class 污染）
+  // 4a. 默认均衡模式下 ChatGPT 不自动开启逐块 gp-opt-cv（避免滚动逐块解锁引发 518617.js ResizeObserver 掉帧），
+  //     但启用了 gp-opt-fx（消除输入框 backdrop-filter 与 ScrollTimeline）与自动折叠
   assert.ok(
     cgStyles.some(
       (css) =>
-        css.includes('[data-dil-response] > *:not(.gp-turn-bar)') &&
-        css.includes('content-visibility: auto') &&
-        css.includes('contain-intrinsic-block-size: auto 72px')
+        css.includes('backdrop-filter: none !important') &&
+        css.includes('animation-timeline: auto !important')
     ),
-    'ChatGPT CSS should include zero-reflow block-level content-visibility: auto'
+    'ChatGPT CSS should disable composer backdrop-filter and ScrollTimeline masks'
   );
-  assert.ok(cgDoc.documentElement.classList.contains('gp-opt-cv'));
+  assert.equal(cgDoc.documentElement.classList.contains('gp-opt-cv'), false, 'ChatGPT balanced preset should keep per-block content-visibility off to preserve GPU compositor scrolling');
+  assert.ok(cgDoc.documentElement.classList.contains('gp-opt-fx'));
 
-  // 4b. 验证滚动 .thread-scroll-container 不会向其添加 .gp-scrolling class（避免触发 652047.js 祖先 MutationObserver 重排）
+  // 4b. 验证正确选中可见主容器 sc 而忽略 0x0 隐藏缓存容器 ghostSc，且 60 块超长历史回复自动折叠
+  assert.equal(ghostResp.classList.contains('gp-collapsed'), false, 'Hidden 0x0 cached pane should be ignored');
+  assert.ok(longResp.classList.contains('gp-collapsed'), 'Active pane 60-block historical reply should auto-collapse in balanced mode');
+  assert.equal(latestResp.classList.contains('gp-collapsed'), false, 'Latest reply should stay expanded');
+
+  // 4c. 验证滚动 .thread-scroll-container 不会向其添加 .gp-scrolling class
   sc.dispatchEvent('scroll');
   assert.equal(sc.classList.contains('gp-scrolling'), false, 'ChatGPT scroller must not toggle .gp-scrolling');
 
-  // 4c. 验证 currentCSSZoom 强制重排防护（默认均衡模式下直接返回 1，不触发原始 getter）
+  // 4d. 验证 currentCSSZoom 强制重排防护（默认均衡模式下直接返回 1，不触发原始 getter）
   const sampleZoomEl = new FakePageElement();
   assert.equal(sampleZoomEl.currentCSSZoom, 1);
   assert.equal(origZoomReads, 0, 'currentCSSZoom getter should be guarded to prevent forced style recalc');
 
-  // 4d. 验证面板开关使用自定义 .gp-switch-track（防止 Tailwind 重置导致 0x0 不可见）
+  // 4e. 验证面板开关使用自定义 .gp-switch-track（防止 Tailwind 重置导致 0x0 不可见）
   const cgPanel = cgDoc.getElementById('gp-panel');
   const switchTracks = cgPanel._walk((e) => e.classList.contains('gp-switch-track'));
   assert.ok(switchTracks.length >= 7, 'Panel should render custom visible toggle switches');
 
-  // 4e. 验证 KaTeX 警告拦截与正常警告放行
+  // 4f. 验证 KaTeX 警告拦截与正常警告放行
   cgWin.console.warn('LaTeX-incompatible input and strict mode is set to \'warn\': Unicode text character "原" [unicodeTextInMathMode]');
   cgWin.console.warn('Real app warning');
   assert.equal(passedWarns, 1, 'KaTeX unicodeTextInMathMode warning should be suppressed while real warnings pass');
 
-  // 4f. 验证失败遥测请求被短路为 204，普通接口放行
+  // 4g. 验证失败遥测请求被短路为 204，普通接口放行
   const telRes = await cgWin.fetch('https://chatgpt.com/ces/v1/telemetry/intake?ddforward=1');
   assert.equal(telRes.status, 204);
   assert.equal(passedFetches, 0);
@@ -844,13 +862,7 @@ console.log('✓ Dynamic collapsed children & observer lifecycle regression test
   assert.equal(cgWin.navigator.sendBeacon('https://chatgpt.com/ces/v1/telemetry/intake', '{}'), true);
   assert.equal(passedBeacons, 0);
 
-  // 4g. 点击“折叠超长回复”：保留前 6 块预览、第 6..59 块用 hidden="until-found" 折叠，页面自带 hidden="" 不被接管
-  const cgButtons = cgPanel._walk((e) => e.tagName === 'BUTTON');
-  const cgFoldBtn = cgButtons.find((b) => b.textContent === '折叠超长回复');
-  assert.ok(cgFoldBtn, 'ChatGPT panel should have fold button');
-  cgFoldBtn.click();
-
-  assert.ok(longResp.classList.contains('gp-collapsed'));
+  // 4h. 验证折叠结构：保留前 6 块预览、第 6..59 块用 hidden="until-found" 折叠，页面自带 hidden="" 不被接管
   assert.equal(longResp.children[0].hasAttribute('hidden'), false, 'Preview blocks should stay visible');
   assert.equal(longResp.children[5].hasAttribute('hidden'), false, 'Preview block #6 should stay visible');
   const cgBar = longResp.querySelector(':scope > .gp-turn-bar');
@@ -864,7 +876,7 @@ console.log('✓ Dynamic collapsed children & observer lifecycle regression test
   assert.equal(pNodes[12].getAttribute('hidden'), '', 'Page-owned hidden="" must not be overwritten');
   assert.equal(pNodes[12].dataset.gpHidden, undefined);
 
-  // 4h. 模拟 Ctrl+F beforematch 自动展开，保留页面自带 hidden=""
+  // 4i. 模拟 Ctrl+F beforematch 自动展开，保留页面自带 hidden=""
   longResp.dispatchEvent('beforematch');
   assert.equal(longResp.classList.contains('gp-collapsed'), false);
   assert.equal(pNodes[6].hasAttribute('hidden'), false);
@@ -873,7 +885,7 @@ console.log('✓ Dynamic collapsed children & observer lifecycle regression test
   // Restore prototypes
   FakeElement.prototype.querySelectorAll = origQueryAll;
   FakeElement.prototype.querySelector = origQuery;
-  console.log('✓ ChatGPT mode regression tests passed (zero-reflow block CV, currentCSSZoom guard, visible toggle switches, KaTeX warn & telemetry filter, until-found fold & Ctrl+F expand)');
+  console.log('✓ ChatGPT mode regression tests passed (compositor-safe defaults, active pane detection, currentCSSZoom guard, blur/ScrollTimeline off, visible toggle switches, KaTeX warn & telemetry filter, until-found fold & Ctrl+F expand)');
 }
 
 console.log('\nAll checks passed successfully!');
