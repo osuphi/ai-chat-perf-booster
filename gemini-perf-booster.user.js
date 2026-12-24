@@ -1,28 +1,42 @@
 // ==UserScript==
-// @name         Gemini 长对话与侧边栏防卡顿优化器
-// @name:en      Gemini Web Performance Booster
+// @name         AI 网页版长对话防卡顿优化器（Gemini & ChatGPT）
+// @name:en      AI Chat Web Performance Booster (Gemini & ChatGPT)
 // @namespace    https://github.com/osuphi/gemini-web-perf-booster
-// @version      2.1.0
-// @description  深度优化 Gemini 网页版长对话与左侧会话栏滚动卡顿：增量零冗余 DOM 更新、支持 Ctrl+F 查找自动展开（hidden="until-found"）、侧边栏防 Hover 重排与屏外隔离、左右分区隔离、动态高度记录与三档优化预设
-// @description:en Fix Gemini web lag in long conversations and sidebar scrolling with incremental DOM updates, Ctrl+F searchable folding (hidden="until-found"), hover reflow elimination, CSS containment, dynamic intrinsic height tracking, and preset modes.
+// @version      3.0.0
+// @description  深度优化 Gemini 与 ChatGPT 网页版长对话、数学公式及侧边栏滚动卡顿：增量零冗余 DOM 更新、ChatGPT 块级 content-visibility 虚拟渲染（样式重算提速 5~8 倍）、支持 Ctrl+F 自动展开的折叠（hidden="until-found"）、拦截 KaTeX 警告风暴与失败遥测、侧边栏防 Hover 重排及三档优化预设
+// @description:en Fix Gemini & ChatGPT web lag in long conversations, heavy KaTeX math threads, and sidebar scrolling with block/turn virtualization, incremental DOM updates, Ctrl+F searchable folding (hidden="until-found"), KaTeX warning storm suppression, hover reflow elimination, and preset modes.
 // @author       osuphi
 // @license      MIT
 // @match        https://gemini.google.com/*
+// @match        https://chatgpt.com/*
+// @match        https://chat.openai.com/*
 // @homepageURL  https://github.com/osuphi/gemini-web-perf-booster
 // @supportURL   https://github.com/osuphi/gemini-web-perf-booster/issues
 // @downloadURL  https://raw.githubusercontent.com/osuphi/gemini-web-perf-booster/main/gemini-perf-booster.user.js
 // @updateURL    https://raw.githubusercontent.com/osuphi/gemini-web-perf-booster/main/gemini-perf-booster.user.js
 // @grant        GM_addStyle
-// @run-at       document-idle
+// @grant        GM_registerMenuCommand
+// @grant        unsafeWindow
+// @run-at       document-start
 // ==/UserScript==
 
 (function () {
   'use strict';
 
-  const STORAGE_KEY = 'gemini_perf_booster_cfg_v2';
+  const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  if (pageWin.__aiPerfBoosterInstalled) return;
+  pageWin.__aiPerfBoosterInstalled = true;
 
-  // 集中管理选择器，便于 Gemini 前端改版时快速适配与诊断
-  const SELECTORS = {
+  const HOST_STR = String(
+    (typeof location !== 'undefined' && (location.hostname || location.href)) || ''
+  );
+  const IS_CHATGPT = /(?:^|\.|\/\/)(?:chatgpt\.com|chat\.openai\.com)(?:\/|$|:)/i.test(HOST_STR);
+  const SITE = IS_CHATGPT ? 'chatgpt' : 'gemini';
+
+  const STORAGE_KEY = IS_CHATGPT ? 'chatgpt_perf_booster_cfg_v3' : 'gemini_perf_booster_cfg_v2';
+
+  // 集中管理各站点选择器，便于前端改版时快速适配与诊断
+  const GEMINI_SELECTORS = {
     sidenav: 'bard-sidenav',
     sidenavScroller: 'bard-sidenav infinite-scroller',
     sidenavItem: 'gem-nav-list-item[data-test-id="conversation"]',
@@ -34,35 +48,89 @@
     katex: '.katex',
   };
 
-  const PRESETS = {
-    compat: {
-      optimizeSidenav: true,
-      freezeSidenavHoverOnScroll: false,
-      enableContentVisibility: true,
-      autoCollapse: false,
-      keepRecent: 10,
-      hideKatexMathml: false,
-      disableHeavyFx: false,
-    },
-    balanced: {
-      optimizeSidenav: true,
-      freezeSidenavHoverOnScroll: false,
-      enableContentVisibility: true,
-      autoCollapse: true,
-      keepRecent: 6,
-      hideKatexMathml: false,
-      disableHeavyFx: true,
-    },
-    extreme: {
-      optimizeSidenav: true,
-      freezeSidenavHoverOnScroll: true,
-      enableContentVisibility: true,
-      autoCollapse: true,
-      keepRecent: 4,
-      hideKatexMathml: true,
-      disableHeavyFx: true,
-    },
+  const CHATGPT_SELECTORS = {
+    sidenav: 'nav',
+    sidenavItem: 'nav a',
+    mainScroller: '.thread-scroll-container',
+    fallbackMainScroller: 'main',
+    dilResponse: '[data-dil-response]',
+    classicMarkdown: '.markdown.prose, [data-markdown-text-style] .markdown, article[data-testid^="conversation-turn"] .markdown',
+    virtualTurn: '[data-virtualized-turn]',
+    codeBlock: 'pre',
+    katex: '.katex',
   };
+
+  const PRESETS = IS_CHATGPT
+    ? {
+        compat: {
+          optimizeSidenav: true,
+          freezeSidenavHoverOnScroll: false,
+          enableContentVisibility: true,
+          autoCollapse: false,
+          keepRecent: 48, // ChatGPT 下表示超长回复折叠阈值（块数）
+          hideKatexMathml: false,
+          disableHeavyFx: false,
+          suppressKatexWarn: true,
+          blockTelemetry: true,
+        },
+        balanced: {
+          optimizeSidenav: true,
+          freezeSidenavHoverOnScroll: false,
+          enableContentVisibility: true,
+          autoCollapse: false,
+          keepRecent: 48,
+          hideKatexMathml: false,
+          disableHeavyFx: true,
+          suppressKatexWarn: true,
+          blockTelemetry: true,
+        },
+        extreme: {
+          optimizeSidenav: true,
+          freezeSidenavHoverOnScroll: true,
+          enableContentVisibility: true,
+          autoCollapse: true,
+          keepRecent: 36,
+          hideKatexMathml: true,
+          disableHeavyFx: true,
+          suppressKatexWarn: true,
+          blockTelemetry: true,
+        },
+      }
+    : {
+        compat: {
+          optimizeSidenav: true,
+          freezeSidenavHoverOnScroll: false,
+          enableContentVisibility: true,
+          autoCollapse: false,
+          keepRecent: 10,
+          hideKatexMathml: false,
+          disableHeavyFx: false,
+          suppressKatexWarn: true,
+          blockTelemetry: false,
+        },
+        balanced: {
+          optimizeSidenav: true,
+          freezeSidenavHoverOnScroll: false,
+          enableContentVisibility: true,
+          autoCollapse: true,
+          keepRecent: 6,
+          hideKatexMathml: false,
+          disableHeavyFx: true,
+          suppressKatexWarn: true,
+          blockTelemetry: false,
+        },
+        extreme: {
+          optimizeSidenav: true,
+          freezeSidenavHoverOnScroll: true,
+          enableContentVisibility: true,
+          autoCollapse: true,
+          keepRecent: 4,
+          hideKatexMathml: true,
+          disableHeavyFx: true,
+          suppressKatexWarn: true,
+          blockTelemetry: false,
+        },
+      };
 
   const DEFAULT_CFG = {
     mode: 'balanced',
@@ -77,15 +145,26 @@
   let cfg = loadConfig();
   let containerParent = null;
   let parentObserver = null;
+  let chatgptBodyObserver = null;
+  let blockHeightObserver = null;
   let scheduleTimer = null;
   let lastUrl = location.href;
   let panelOpen = false;
   let sessionExpandedAll = false;
   let lastProcessMs = 0;
+  let styleInjected = false;
+
+  const runtimeStats = {
+    suppressedWarns: 0,
+    blockedTelemetry: 0,
+  };
 
   const boundScrollers = new WeakSet();
   const boundBeforeMatch = new WeakSet();
+  const observedBlocks = new WeakSet();
+  const collapsedTurnObservers = new WeakMap();
   const turnStateMap = new WeakMap();
+  const cgResponseStateMap = new WeakMap();
 
   let sidenavScrollTimer = null;
   let mainScrollTimer = null;
@@ -96,19 +175,24 @@
     panelEl: null,
     statsEl: null,
     diagEl: null,
+    benchResEl: null,
     modeSelect: null,
     chkSidenav: null,
     chkSidenavFreeze: null,
     chkCV: null,
     chkMath: null,
     chkFx: null,
+    chkWarn: null,
+    chkTelemetry: null,
     chkCollapse: null,
     keepSelect: null,
   };
 
   function loadConfig() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('gemini_perf_booster_cfg_v1');
+      const raw =
+        localStorage.getItem(STORAGE_KEY) ||
+        (!IS_CHATGPT ? localStorage.getItem('gemini_perf_booster_cfg_v1') : null);
       if (!raw) return { ...DEFAULT_CFG };
       const parsed = JSON.parse(raw);
       return { ...DEFAULT_CFG, ...parsed };
@@ -141,7 +225,68 @@
     saveConfig();
     applyRootClasses();
     syncPanelUI();
-    processTurns({ resetPins: true });
+    processCurrentSite({ resetPins: true });
+  }
+
+  // =========================================================================
+  // 0. document-start 主世界拦截（拦截 KaTeX 警告风暴 & 失败遥测重试）
+  // =========================================================================
+  function installEarlyMainHooks() {
+    const pageConsole = pageWin && pageWin.console;
+    if (pageConsole && typeof pageConsole.warn === 'function' && !pageConsole.__gpWarnHooked) {
+      const origWarn = pageConsole.warn;
+      pageConsole.__gpWarnHooked = true;
+      pageConsole.warn = function (...args) {
+        if (cfg.suppressKatexWarn && args.length > 0) {
+          const first = args[0];
+          if (
+            typeof first === 'string' &&
+            (first.includes('unicodeTextInMathMode') ||
+              first.includes('LaTeX-incompatible input and strict mode'))
+          ) {
+            runtimeStats.suppressedWarns++;
+            return;
+          }
+        }
+        return origWarn.apply(this, args);
+      };
+    }
+
+    if (!IS_CHATGPT) return;
+
+    const isTelemetryUrl = (url) =>
+      typeof url === 'string' && url.includes('/ces/v1/telemetry/intake');
+
+    if (typeof pageWin.fetch === 'function' && !pageWin.__gpFetchHooked) {
+      const origFetch = pageWin.fetch;
+      pageWin.__gpFetchHooked = true;
+      pageWin.fetch = function (input) {
+        if (cfg.blockTelemetry) {
+          const url = typeof input === 'string' ? input : input && input.url;
+          if (isTelemetryUrl(url) && typeof pageWin.Response === 'function') {
+            runtimeStats.blockedTelemetry++;
+            return Promise.resolve(new pageWin.Response(null, { status: 204, statusText: 'No Content' }));
+          }
+        }
+        return origFetch.apply(this, arguments);
+      };
+    }
+
+    if (
+      pageWin.navigator &&
+      typeof pageWin.navigator.sendBeacon === 'function' &&
+      !pageWin.navigator.__gpBeaconHooked
+    ) {
+      const origSendBeacon = pageWin.navigator.sendBeacon;
+      pageWin.navigator.__gpBeaconHooked = true;
+      pageWin.navigator.sendBeacon = function (url, data) {
+        if (cfg.blockTelemetry && isTelemetryUrl(url)) {
+          runtimeStats.blockedTelemetry++;
+          return true;
+        }
+        return origSendBeacon.call(this, url, data);
+      };
+    }
   }
 
   function addStyle(css) {
@@ -149,12 +294,289 @@
       GM_addStyle(css);
     } else {
       const style = document.createElement('style');
+      style.id = 'gp-booster-style';
       style.textContent = css;
       (document.head || document.documentElement).appendChild(style);
     }
   }
 
   function injectStyles() {
+    if (styleInjected) return;
+    styleInjected = true;
+
+    const sharedUiCss = `
+      /* ================= 共用：折叠栏与右下角零负担控制胶囊 ================= */
+      .gp-turn-bar {
+        display: none;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        box-sizing: border-box;
+        margin: 8px 0;
+        padding: 8px 12px;
+        border-radius: 10px;
+        border: 1px solid rgba(128, 128, 128, 0.28);
+        background: rgba(128, 128, 128, 0.10);
+        color: inherit;
+        font: inherit;
+        font-size: 13px;
+        line-height: 1.4;
+        text-align: left;
+        cursor: pointer;
+        user-select: none;
+        content-visibility: visible !important;
+        contain: layout style !important;
+      }
+      .gp-turn-bar:hover {
+        background: rgba(128, 128, 128, 0.18);
+      }
+      .gp-turn-bar:focus-visible {
+        outline: 2px solid #8ab4f8;
+        outline-offset: 2px;
+      }
+      .gp-turn-badge {
+        flex-shrink: 0;
+        font-weight: 600;
+        opacity: 0.88;
+      }
+      .gp-turn-preview {
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        opacity: 0.85;
+      }
+      .gp-turn-action {
+        flex-shrink: 0;
+        font-size: 12px;
+        opacity: 0.75;
+      }
+
+      #gp-fab {
+        position: fixed;
+        right: 18px;
+        bottom: 18px;
+        z-index: 99999;
+        padding: 6px 12px;
+        border-radius: 999px;
+        border: 1px solid rgba(128, 128, 128, 0.38);
+        background: #1e1f22;
+        color: #f1f3f4;
+        font-size: 12px;
+        font-family: system-ui, -apple-system, sans-serif;
+        cursor: pointer;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+        user-select: none;
+      }
+      #gp-fab:hover {
+        background: #2b2d31;
+      }
+
+      #gp-panel {
+        position: fixed;
+        right: 18px;
+        bottom: 54px;
+        z-index: 99999;
+        width: 316px;
+        max-height: calc(100vh - 80px);
+        overflow-y: auto;
+        padding: 14px;
+        border-radius: 14px;
+        border: 1px solid rgba(128, 128, 128, 0.35);
+        background: #1a1b1e;
+        color: #f1f3f4;
+        font-size: 13px;
+        font-family: system-ui, -apple-system, sans-serif;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+        display: none;
+        flex-direction: column;
+        gap: 9px;
+      }
+      #gp-panel.gp-open {
+        display: flex;
+      }
+      .gp-panel-title {
+        font-weight: 600;
+        font-size: 14px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .gp-close-btn {
+        background: none;
+        border: none;
+        color: inherit;
+        font-size: 14px;
+        cursor: pointer;
+        padding: 2px 6px;
+        border-radius: 6px;
+      }
+      .gp-close-btn:hover {
+        background: rgba(255, 255, 255, 0.12);
+      }
+      .gp-stats {
+        font-size: 12px;
+        color: #b8bec6;
+        background: rgba(255, 255, 255, 0.06);
+        padding: 7px 9px;
+        border-radius: 8px;
+        line-height: 1.5;
+        white-space: pre-line;
+      }
+      .gp-bench-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        background: rgba(255, 255, 255, 0.05);
+        padding: 6px 9px;
+        border-radius: 8px;
+      }
+      .gp-bench-btn {
+        padding: 4px 10px;
+        border-radius: 6px;
+        border: 1px solid rgba(96, 165, 250, 0.45);
+        background: rgba(37, 99, 235, 0.28);
+        color: #e0f2fe;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .gp-bench-btn:hover {
+        background: rgba(37, 99, 235, 0.45);
+      }
+      .gp-bench-res {
+        font-size: 12px;
+        font-weight: 600;
+        color: #93c5fd;
+      }
+      .gp-diag {
+        display: none;
+        font-size: 11px;
+        color: #f6c177;
+        background: rgba(246, 193, 119, 0.12);
+        border: 1px solid rgba(246, 193, 119, 0.3);
+        padding: 6px 8px;
+        border-radius: 8px;
+        line-height: 1.4;
+      }
+      .gp-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        cursor: pointer;
+      }
+      .gp-row select {
+        background: #2c2e33;
+        color: #f1f3f4;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        border-radius: 6px;
+        padding: 2px 6px;
+        font-size: 12px;
+      }
+      .gp-btn-group {
+        display: flex;
+        gap: 8px;
+        margin-top: 2px;
+      }
+      .gp-btn {
+        flex: 1;
+        padding: 6px 8px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        background: rgba(255, 255, 255, 0.08);
+        color: #f1f3f4;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .gp-btn:hover {
+        background: rgba(255, 255, 255, 0.16);
+      }
+    `;
+
+    if (IS_CHATGPT) {
+      addStyle(`
+        /* ================= ChatGPT 1. 块级虚拟渲染（核心 5~8x 加速） ================= */
+        html.gp-opt-cv [data-dil-response] > *:not(.gp-turn-bar),
+        html.gp-opt-cv [data-markdown-text-style] .markdown > *:not(.gp-turn-bar),
+        html.gp-opt-cv .markdown.prose > *:not(.gp-turn-bar),
+        html.gp-opt-cv article[data-testid^="conversation-turn"] .markdown > *:not(.gp-turn-bar) {
+          content-visibility: auto !important;
+          contain-intrinsic-block-size: auto var(--gp-block-h, 72px) !important;
+        }
+        html.gp-opt-cv [data-dil-response] > h1,
+        html.gp-opt-cv [data-dil-response] > h2,
+        html.gp-opt-cv [data-dil-response] > h3,
+        html.gp-opt-cv [data-dil-response] > h4,
+        html.gp-opt-cv .markdown > h1,
+        html.gp-opt-cv .markdown > h2,
+        html.gp-opt-cv .markdown > h3 {
+          contain-intrinsic-block-size: auto var(--gp-block-h, 38px) !important;
+        }
+        html.gp-opt-cv [data-dil-response] > hr,
+        html.gp-opt-cv .markdown > hr {
+          contain-intrinsic-block-size: auto var(--gp-block-h, 24px) !important;
+        }
+        html.gp-opt-cv [data-dil-response] > pre,
+        html.gp-opt-cv [data-dil-response] > table,
+        html.gp-opt-cv [data-dil-response] > blockquote,
+        html.gp-opt-cv .markdown > pre,
+        html.gp-opt-cv .markdown > table {
+          contain-intrinsic-block-size: auto var(--gp-block-h, 180px) !important;
+        }
+
+        /* ================= ChatGPT 2. 侧边栏与滚动流畅加速 ================= */
+        html.gp-opt-sidenav nav a {
+          content-visibility: auto !important;
+          contain-intrinsic-block-size: auto 36px !important;
+          contain: layout style !important;
+        }
+        html.gp-opt-cv .thread-scroll-container.gp-scrolling *,
+        html.gp-opt-cv main.gp-scrolling * {
+          transition: none !important;
+          animation-play-state: paused !important;
+        }
+        html.gp-opt-sidenav.gp-opt-sidenav-freeze .thread-scroll-container.gp-scrolling [data-dil-response],
+        html.gp-opt-sidenav.gp-opt-sidenav-freeze .thread-scroll-container.gp-scrolling .markdown,
+        html.gp-opt-sidenav.gp-opt-sidenav-freeze nav.gp-scrolling a {
+          pointer-events: none !important;
+        }
+
+        /* ================= ChatGPT 3. 可选跳过 KaTeX 隐藏 MathML ================= */
+        html.gp-opt-mathml .katex-mathml {
+          display: none !important;
+        }
+
+        /* ================= ChatGPT 4. 精简高开销滤镜与平滑滚动 ================= */
+        html.gp-opt-fx [data-dil-response] *,
+        html.gp-opt-fx [data-virtualized-turn] * {
+          scroll-behavior: auto !important;
+        }
+        html.gp-opt-fx .thread-scroll-container [class*="backdrop-blur"] {
+          backdrop-filter: none !important;
+          -webkit-backdrop-filter: none !important;
+        }
+
+        /* ================= ChatGPT 5. 超长回复折叠机制 ================= */
+        html.gp-no-until-found [data-gp-cg-hidden="1"] {
+          display: none !important;
+        }
+        [data-dil-response].gp-cg-foldable > .gp-turn-bar,
+        .markdown.gp-cg-foldable > .gp-turn-bar {
+          display: flex;
+        }
+        [data-dil-response].gp-cg-foldable:not(.gp-collapsed) > .gp-turn-bar,
+        .markdown.gp-cg-foldable:not(.gp-collapsed) > .gp-turn-bar {
+          padding: 4px 10px;
+          font-size: 12px;
+          opacity: 0.78;
+        }
+        ${sharedUiCss}
+      `);
+      return;
+    }
+
+    // Gemini 样式（完整保留 v2.1.0 全部优化）
     addStyle(`
       /* ================= 1. 左侧会话栏深度防卡顿 ================= */
       html.gp-opt-sidenav bard-sidenav,
@@ -251,36 +673,8 @@
       }
 
       /* ================= 5. 早期轮次折叠机制 ================= */
-      /* 仅当浏览器不支持 hidden="until-found" 时降级使用 display: none */
       html.gp-no-until-found .conversation-container.gp-collapsed > :not(.gp-turn-bar) {
         display: none !important;
-      }
-
-      .gp-turn-bar {
-        display: none;
-        align-items: center;
-        gap: 8px;
-        width: 100%;
-        box-sizing: border-box;
-        margin: 6px 0;
-        padding: 8px 12px;
-        border-radius: 10px;
-        border: 1px solid rgba(128, 128, 128, 0.28);
-        background: rgba(128, 128, 128, 0.10);
-        color: inherit;
-        font: inherit;
-        font-size: 13px;
-        line-height: 1.4;
-        text-align: left;
-        cursor: pointer;
-        user-select: none;
-      }
-      .gp-turn-bar:hover {
-        background: rgba(128, 128, 128, 0.18);
-      }
-      .gp-turn-bar:focus-visible {
-        outline: 2px solid #8ab4f8;
-        outline-offset: 2px;
       }
       .conversation-container.gp-older > .gp-turn-bar {
         display: flex;
@@ -291,142 +685,13 @@
         opacity: 0.72;
         margin-bottom: 8px;
       }
-      .gp-turn-badge {
-        flex-shrink: 0;
-        font-weight: 600;
-        opacity: 0.88;
-      }
-      .gp-turn-preview {
-        flex: 1;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        opacity: 0.85;
-      }
-      .gp-turn-action {
-        flex-shrink: 0;
-        font-size: 12px;
-        opacity: 0.75;
-      }
-
-      /* ================= 6. 右下角零负担控制胶囊 ================= */
-      #gp-fab {
-        position: fixed;
-        right: 18px;
-        bottom: 18px;
-        z-index: 99999;
-        padding: 6px 12px;
-        border-radius: 999px;
-        border: 1px solid rgba(128, 128, 128, 0.38);
-        background: #1e1f22;
-        color: #f1f3f4;
-        font-size: 12px;
-        font-family: system-ui, -apple-system, sans-serif;
-        cursor: pointer;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
-        user-select: none;
-      }
-      #gp-fab:hover {
-        background: #2b2d31;
-      }
-
-      #gp-panel {
-        position: fixed;
-        right: 18px;
-        bottom: 54px;
-        z-index: 99999;
-        width: 300px;
-        padding: 14px;
-        border-radius: 14px;
-        border: 1px solid rgba(128, 128, 128, 0.35);
-        background: #1a1b1e;
-        color: #f1f3f4;
-        font-size: 13px;
-        font-family: system-ui, -apple-system, sans-serif;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
-        display: none;
-        flex-direction: column;
-        gap: 9px;
-      }
-      #gp-panel.gp-open {
-        display: flex;
-      }
-      .gp-panel-title {
-        font-weight: 600;
-        font-size: 14px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-      }
-      .gp-close-btn {
-        background: none;
-        border: none;
-        color: inherit;
-        font-size: 14px;
-        cursor: pointer;
-        padding: 2px 6px;
-        border-radius: 6px;
-      }
-      .gp-close-btn:hover {
-        background: rgba(255, 255, 255, 0.12);
-      }
-      .gp-stats {
-        font-size: 12px;
-        color: #b8bec6;
-        background: rgba(255, 255, 255, 0.06);
-        padding: 7px 9px;
-        border-radius: 8px;
-        line-height: 1.5;
-        white-space: pre-line;
-      }
-      .gp-diag {
-        display: none;
-        font-size: 11px;
-        color: #f6c177;
-        background: rgba(246, 193, 119, 0.12);
-        border: 1px solid rgba(246, 193, 119, 0.3);
-        padding: 6px 8px;
-        border-radius: 8px;
-        line-height: 1.4;
-      }
-      .gp-row {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 8px;
-        cursor: pointer;
-      }
-      .gp-row select {
-        background: #2c2e33;
-        color: #f1f3f4;
-        border: 1px solid rgba(255, 255, 255, 0.2);
-        border-radius: 6px;
-        padding: 2px 6px;
-        font-size: 12px;
-      }
-      .gp-btn-group {
-        display: flex;
-        gap: 8px;
-        margin-top: 2px;
-      }
-      .gp-btn {
-        flex: 1;
-        padding: 6px 8px;
-        border-radius: 8px;
-        border: 1px solid rgba(255, 255, 255, 0.18);
-        background: rgba(255, 255, 255, 0.08);
-        color: #f1f3f4;
-        font-size: 12px;
-        cursor: pointer;
-      }
-      .gp-btn:hover {
-        background: rgba(255, 255, 255, 0.16);
-      }
+      ${sharedUiCss}
     `);
   }
 
   function applyRootClasses() {
     const root = document.documentElement;
+    if (!root) return;
     root.classList.toggle('gp-opt-sidenav', !!cfg.optimizeSidenav);
     root.classList.toggle('gp-opt-sidenav-freeze', !!cfg.freezeSidenavHoverOnScroll);
     root.classList.toggle('gp-opt-cv', !!cfg.enableContentVisibility);
@@ -436,9 +701,68 @@
   }
 
   function bindScrollFreezers() {
-    // 1. 左侧会话栏滚动状态标记
-    const sidenav = document.querySelector(SELECTORS.sidenav);
-    const sidenavScroller = document.querySelector(SELECTORS.sidenavScroller);
+    if (IS_CHATGPT) {
+      const mainScroller =
+        document.querySelector(CHATGPT_SELECTORS.mainScroller) ||
+        document.querySelector(CHATGPT_SELECTORS.fallbackMainScroller);
+      if (mainScroller && !boundScrollers.has(mainScroller)) {
+        boundScrollers.add(mainScroller);
+        const endMainScroll = () => {
+          if (mainScrollTimer) {
+            clearTimeout(mainScrollTimer);
+            mainScrollTimer = null;
+          }
+          mainScroller.classList.remove('gp-scrolling');
+        };
+        mainScroller.addEventListener(
+          'scroll',
+          () => {
+            if (!cfg.enableContentVisibility) return;
+            if (!mainScroller.classList.contains('gp-scrolling')) {
+              mainScroller.classList.add('gp-scrolling');
+            }
+            if (mainScrollTimer) clearTimeout(mainScrollTimer);
+            mainScrollTimer = setTimeout(endMainScroll, SUPPORTS_SCROLLEND ? 180 : 120);
+          },
+          { passive: true }
+        );
+        if (SUPPORTS_SCROLLEND) {
+          mainScroller.addEventListener('scrollend', endMainScroll, { passive: true });
+        }
+      }
+
+      const nav = document.querySelector(CHATGPT_SELECTORS.sidenav);
+      if (nav && !boundScrollers.has(nav)) {
+        boundScrollers.add(nav);
+        const endNavScroll = () => {
+          if (sidenavScrollTimer) {
+            clearTimeout(sidenavScrollTimer);
+            sidenavScrollTimer = null;
+          }
+          nav.classList.remove('gp-scrolling');
+        };
+        nav.addEventListener(
+          'scroll',
+          () => {
+            if (!cfg.optimizeSidenav) return;
+            if (!nav.classList.contains('gp-scrolling')) {
+              nav.classList.add('gp-scrolling');
+            }
+            if (sidenavScrollTimer) clearTimeout(sidenavScrollTimer);
+            sidenavScrollTimer = setTimeout(endNavScroll, SUPPORTS_SCROLLEND ? 180 : 120);
+          },
+          { passive: true }
+        );
+        if (SUPPORTS_SCROLLEND) {
+          nav.addEventListener('scrollend', endNavScroll, { passive: true });
+        }
+      }
+      return;
+    }
+
+    // Gemini 滚动状态标记
+    const sidenav = document.querySelector(GEMINI_SELECTORS.sidenav);
+    const sidenavScroller = document.querySelector(GEMINI_SELECTORS.sidenavScroller);
     if (sidenav && sidenavScroller && !boundScrollers.has(sidenavScroller)) {
       boundScrollers.add(sidenavScroller);
       const endSidenavScroll = () => {
@@ -467,9 +791,8 @@
       }
     }
 
-    // 2. 主对话区滚动状态标记（仅停过渡，不禁点击）
-    const chatWindow = document.querySelector(SELECTORS.chatWindow);
-    const mainScroller = document.querySelector(SELECTORS.mainScroller);
+    const chatWindow = document.querySelector(GEMINI_SELECTORS.chatWindow);
+    const mainScroller = document.querySelector(GEMINI_SELECTORS.mainScroller);
     if (chatWindow && mainScroller && !boundScrollers.has(mainScroller)) {
       boundScrollers.add(mainScroller);
       const endMainScroll = () => {
@@ -499,32 +822,137 @@
     }
   }
 
-  function getTurnPreview(turnEl) {
-    const q = turnEl.querySelector(SELECTORS.userQuery);
-    const raw = (q ? q.textContent : '') || '';
-    const cleaned = raw.replace(/\s+/g, ' ').trim();
-    if (!cleaned) return '历史对话轮次';
-    return cleaned.length > 42 ? cleaned.slice(0, 42) + '…' : cleaned;
+  // =========================================================================
+  // 1. 共用安全折叠引擎（严格 hidden 属性所有权 + Ctrl+F beforematch 自动展开）
+  // =========================================================================
+  function isManagedTurnChild(node) {
+    if (!node || typeof node !== 'object') return false;
+    if (typeof node.nodeType === 'number' && node.nodeType !== 1) return false;
+    return !!(
+      node.classList &&
+      typeof node.classList.contains === 'function' &&
+      !node.classList.contains('gp-turn-bar') &&
+      typeof node.hasAttribute === 'function' &&
+      typeof node.getAttribute === 'function' &&
+      typeof node.setAttribute === 'function' &&
+      typeof node.removeAttribute === 'function' &&
+      node.dataset
+    );
+  }
+
+  function collapseTurnChild(child) {
+    if (!isManagedTurnChild(child)) return;
+    if (SUPPORTS_UNTIL_FOUND) {
+      if (child.hasAttribute('hidden')) return;
+      child.dataset.gpHidden = '1';
+      child.setAttribute('hidden', 'until-found');
+    } else if (IS_CHATGPT) {
+      child.dataset.gpHidden = '1';
+      child.setAttribute('data-gp-cg-hidden', '1');
+    }
+  }
+
+  function restoreTurnChild(child) {
+    if (!isManagedTurnChild(child)) return;
+    if (child.dataset.gpHidden !== '1') return;
+    if (SUPPORTS_UNTIL_FOUND) {
+      if (child.getAttribute('hidden') === 'until-found') {
+        child.removeAttribute('hidden');
+      }
+    } else if (IS_CHATGPT) {
+      child.removeAttribute('data-gp-cg-hidden');
+    }
+    delete child.dataset.gpHidden;
+  }
+
+  function cleanupRemovedTurnNodes(turnEl, records) {
+    if (!records || records.length === 0) return;
+    for (let i = 0; i < records.length; i++) {
+      const removedNodes = records[i] && records[i].removedNodes;
+      if (!removedNodes || removedNodes.length === 0) continue;
+      for (let j = 0; j < removedNodes.length; j++) {
+        const node = removedNodes[j];
+        if (!isManagedTurnChild(node)) continue;
+        const nextParent = node.parentElement;
+        if (nextParent === turnEl) continue;
+        if (nextParent && collapsedTurnObservers.has(nextParent)) continue;
+        restoreTurnChild(node);
+      }
+    }
+  }
+
+  function stopTurnChildObserver(turnEl, extraRecords = null) {
+    const observer = collapsedTurnObservers.get(turnEl);
+    let pending = null;
+    if (observer) {
+      collapsedTurnObservers.delete(turnEl);
+      if (typeof observer.takeRecords === 'function') {
+        pending = observer.takeRecords();
+      }
+      observer.disconnect();
+    }
+    if (extraRecords && extraRecords.length > 0) {
+      cleanupRemovedTurnNodes(turnEl, extraRecords);
+    }
+    if (pending && pending.length > 0) {
+      cleanupRemovedTurnNodes(turnEl, pending);
+    }
+  }
+
+  function ensureTurnChildObserver(turnEl) {
+    if (!SUPPORTS_UNTIL_FOUND || typeof MutationObserver !== 'function') return;
+    if (collapsedTurnObservers.has(turnEl)) return;
+
+    const observer = new MutationObserver((records) => {
+      if (collapsedTurnObservers.get(turnEl) !== observer) return;
+      if (!turnEl.classList.contains('gp-collapsed')) {
+        stopTurnChildObserver(turnEl, records);
+        return;
+      }
+      if (!records || records.length === 0) return;
+      cleanupRemovedTurnNodes(turnEl, records);
+      for (let i = 0; i < records.length; i++) {
+        const addedNodes = records[i] && records[i].addedNodes;
+        if (!addedNodes || addedNodes.length === 0) continue;
+        for (let j = 0; j < addedNodes.length; j++) {
+          const node = addedNodes[j];
+          if (!isManagedTurnChild(node)) continue;
+          if (node.parentElement !== turnEl) continue;
+          collapseTurnChild(node);
+        }
+      }
+    });
+
+    collapsedTurnObservers.set(turnEl, observer);
+    observer.observe(turnEl, { childList: true, subtree: false });
   }
 
   function setChildrenCollapsed(turnEl, collapsed) {
     if (!SUPPORTS_UNTIL_FOUND) return;
-    const children = turnEl.children;
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i];
-      if (child.classList.contains('gp-turn-bar')) continue;
-      if (collapsed) {
-        if (child.getAttribute('hidden') !== 'until-found') {
-          if (!child.hasAttribute('hidden')) {
-            child.dataset.gpHidden = '1';
-          }
-          child.setAttribute('hidden', 'until-found');
-        }
-      } else if (child.dataset.gpHidden === '1') {
-        child.removeAttribute('hidden');
-        delete child.dataset.gpHidden;
+    if (collapsed) {
+      const children = turnEl.children;
+      for (let i = 0; i < children.length; i++) {
+        collapseTurnChild(children[i]);
+      }
+      ensureTurnChildObserver(turnEl);
+    } else {
+      stopTurnChildObserver(turnEl);
+      const children = turnEl.children;
+      for (let i = 0; i < children.length; i++) {
+        restoreTurnChild(children[i]);
       }
     }
+  }
+
+  // =========================================================================
+  // 2. Gemini 轮次增量折叠引擎（完整保留 v2.1.0 零冗余行为）
+  // =========================================================================
+  function getTurnPreview(turnEl) {
+    const q = turnEl.querySelector(GEMINI_SELECTORS.userQuery);
+    const raw = (q ? q.textContent : '') || '';
+    const cleaned = raw.replace(/\s+/g, ' ').trim();
+    if (!cleaned) return '历史对话轮次';
+    return cleaned.length > 42 ? cleaned.slice(0, 42) + '…' : cleaned;
   }
 
   function ensureBeforeMatchListener(turnEl) {
@@ -553,7 +981,6 @@
 
   function collapseSingleTurn(turnEl) {
     const state = turnStateMap.get(turnEl) || {};
-    // 折叠前先记录一次实测高度，提升后续展开/滚出视口时的占位精度
     if (!turnEl.style.getPropertyValue('--gp-turn-h')) {
       const h = turnEl.offsetHeight;
       if (h > 80) turnEl.style.setProperty('--gp-turn-h', `${h}px`);
@@ -573,11 +1000,8 @@
     updateFabAndStats();
   }
 
-  function ensureTurnBar(turnEl) {
-    let bar = turnEl.querySelector(':scope > .gp-turn-bar');
-    if (bar) return bar;
-
-    bar = document.createElement('button');
+  function createBarButton(onClick) {
+    const bar = document.createElement('button');
     bar.type = 'button';
     bar.className = 'gp-turn-bar';
     bar.setAttribute('aria-expanded', 'false');
@@ -594,15 +1018,20 @@
     bar.appendChild(badge);
     bar.appendChild(preview);
     bar.appendChild(action);
+    bar.addEventListener('click', onClick);
+    return bar;
+  }
 
-    bar.addEventListener('click', () => {
+  function ensureTurnBar(turnEl) {
+    let bar = turnEl.querySelector(':scope > .gp-turn-bar');
+    if (bar) return bar;
+    bar = createBarButton(() => {
       if (turnEl.classList.contains('gp-collapsed')) {
         expandSingleTurn(turnEl, false);
       } else {
         collapseSingleTurn(turnEl);
       }
     });
-
     turnEl.prepend(bar);
     return bar;
   }
@@ -633,17 +1062,17 @@
     }
   }
 
-  function processTurns(options = {}) {
+  function processGeminiTurns(options = {}) {
     const t0 = performance.now();
     const { resetPins = false } = options;
 
-    const turns = Array.from(document.querySelectorAll(SELECTORS.turn));
+    const turns = Array.from(document.querySelectorAll(GEMINI_SELECTORS.turn));
     const total = turns.length;
     const lastIdx = total - 1;
     const effectiveAutoCollapse = cfg.autoCollapse && !sessionExpandedAll;
     const cutoff = effectiveAutoCollapse ? Math.max(0, total - cfg.keepRecent) : 0;
 
-    // 读阶段：先批量记录将要离开最新状态但尚未缓存高度的轮次（避免读写交错重排）
+    // 读阶段：批量记录离开最新状态但尚未缓存高度的轮次
     const measuredHeights = [];
     for (let idx = 0; idx < total; idx++) {
       const turnEl = turns[idx];
@@ -665,7 +1094,7 @@
       measuredHeights[i][0].style.setProperty('--gp-turn-h', `${measuredHeights[i][1]}px`);
     }
 
-    // 写阶段 2：增量同步每轮状态，未发生变化的旧轮次 0 DOM 写入
+    // 写阶段 2：增量同步每轮状态，未变化旧轮次 0 DOM 写入
     let collapsedCount = 0;
 
     for (let idx = 0; idx < total; idx++) {
@@ -678,7 +1107,6 @@
 
       if (isCollapsed) collapsedCount++;
 
-      // 快速路径：状态完全一致，跳过全部 DOM 读写
       if (
         prev &&
         prev.idx === idx &&
@@ -690,12 +1118,10 @@
         continue;
       }
 
-      // 1. 维护精准的最后一轮标记
       if (!prev || prev.isLast !== isLast) {
         turnEl.classList.toggle('gp-last-turn', isLast);
       }
 
-      // 2. 维护早期轮次标记与折叠状态
       let previewText = prev ? prev.previewText : '';
       if (isOlder) {
         ensureBeforeMatchListener(turnEl);
@@ -706,7 +1132,6 @@
           turnEl.classList.toggle('gp-collapsed', isCollapsed);
           setChildrenCollapsed(turnEl, isCollapsed);
         }
-        // 仅在首次折叠或提问变更时刷新摘要（避免脏缓存，也避免重复扫描）
         if (isCollapsed && (!prev || !prev.isCollapsed || !previewText)) {
           previewText = getTurnPreview(turnEl);
         }
@@ -731,9 +1156,274 @@
     updateFabAndStats(total, collapsedCount);
   }
 
+  // =========================================================================
+  // 3. ChatGPT 块级高度缓存 + 超长回复安全折叠引擎（支持 Ctrl+F 自动展开）
+  // =========================================================================
+  const CG_PREVIEW_BLOCKS = 6;
+
+  function getChatGptResponseContainers() {
+    const dil = Array.from(document.querySelectorAll(CHATGPT_SELECTORS.dilResponse));
+    if (dil.length > 0) return dil;
+    return Array.from(document.querySelectorAll(CHATGPT_SELECTORS.classicMarkdown));
+  }
+
+  function ensureBlockHeightObserver() {
+    if (!IS_CHATGPT) return;
+    if (!cfg.enableContentVisibility || typeof IntersectionObserver !== 'function') {
+      if (blockHeightObserver) {
+        blockHeightObserver.disconnect();
+        blockHeightObserver = null;
+      }
+      return;
+    }
+    if (blockHeightObserver) return;
+
+    blockHeightObserver = new IntersectionObserver(
+      (entries) => {
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          if (!entry.isIntersecting) continue;
+          const h = Math.round(entry.boundingClientRect.height);
+          if (h > 10 && h < 20000) {
+            const el = entry.target;
+            const prev = el.dataset.gpBlockH;
+            if (prev !== String(h)) {
+              el.dataset.gpBlockH = String(h);
+              el.style.setProperty('--gp-block-h', `${h}px`);
+            }
+          }
+        }
+      },
+      { rootMargin: '260px 0px' }
+    );
+  }
+
+  function observeChatGptBlocks(containers) {
+    ensureBlockHeightObserver();
+    if (!blockHeightObserver) return;
+    for (let i = 0; i < containers.length; i++) {
+      const children = containers[i].children;
+      for (let j = 0; j < children.length; j++) {
+        const child = children[j];
+        if (!isManagedTurnChild(child)) continue;
+        if (!observedBlocks.has(child)) {
+          observedBlocks.add(child);
+          blockHeightObserver.observe(child);
+        }
+      }
+    }
+  }
+
+  function ensureChatGptBeforeMatch(container) {
+    if (!SUPPORTS_UNTIL_FOUND || boundBeforeMatch.has(container)) return;
+    boundBeforeMatch.add(container);
+    container.addEventListener('beforematch', () => {
+      if (!container.classList.contains('gp-collapsed')) return;
+      expandChatGptResponse(container, true);
+    });
+  }
+
+  function setChatGptBlocksCollapsed(container, realChildren, collapsed) {
+    for (let j = 0; j < realChildren.length; j++) {
+      if (collapsed && j >= CG_PREVIEW_BLOCKS) {
+        collapseTurnChild(realChildren[j]);
+      } else {
+        restoreTurnChild(realChildren[j]);
+      }
+    }
+  }
+
+  function updateChatGptBarUI(bar, totalBlocks, hiddenBlocks, isCollapsed, fromSearch) {
+    const badge = bar.querySelector('.gp-turn-badge');
+    const preview = bar.querySelector('.gp-turn-preview');
+    const action = bar.querySelector('.gp-turn-action');
+
+    const targetExpanded = isCollapsed ? 'false' : 'true';
+    if (bar.getAttribute('aria-expanded') !== targetExpanded) {
+      bar.setAttribute('aria-expanded', targetExpanded);
+    }
+
+    if (isCollapsed) {
+      const bText = `▸ 已折叠 ${hiddenBlocks}/${totalBlocks} 个内容块`;
+      const pText = SUPPORTS_UNTIL_FOUND ? '支持 Ctrl+F 查找自动展开' : '已折叠以减少样式重算';
+      if (badge.textContent !== bText) badge.textContent = bText;
+      if (preview.textContent !== pText) preview.textContent = pText;
+      if (preview.style.display !== '') preview.style.display = '';
+      if (action.textContent !== '展开全文') action.textContent = '展开全文';
+    } else {
+      const bText = fromSearch
+        ? `▾ 超长回复（共 ${totalBlocks} 块 · 查找自动展开）`
+        : `▾ 超长回复（共 ${totalBlocks} 块已展开）`;
+      if (badge.textContent !== bText) badge.textContent = bText;
+      if (preview.style.display !== 'none') preview.style.display = 'none';
+      if (action.textContent !== '点击折叠') action.textContent = '点击折叠';
+    }
+  }
+
+  function ensureChatGptBar(container) {
+    let bar = container.querySelector(':scope > .gp-turn-bar');
+    if (bar) return bar;
+    bar = createBarButton(() => {
+      if (container.classList.contains('gp-collapsed')) {
+        expandChatGptResponse(container, false);
+      } else {
+        collapseChatGptResponse(container);
+      }
+    });
+    return bar;
+  }
+
+  function expandChatGptResponse(container, fromSearch = false) {
+    const realChildren = Array.from(container.children).filter(isManagedTurnChild);
+    const state = cgResponseStateMap.get(container) || {};
+    container.classList.remove('gp-collapsed');
+    setChatGptBlocksCollapsed(container, realChildren, false);
+    state.isCollapsed = false;
+    state.pinned = 'expanded';
+    state.childCount = realChildren.length;
+    cgResponseStateMap.set(container, state);
+
+    const bar = ensureChatGptBar(container);
+    if (bar.parentElement !== container || container.children[0] !== bar) {
+      container.prepend(bar);
+    }
+    updateChatGptBarUI(bar, realChildren.length, 0, false, fromSearch);
+    updateFabAndStats();
+  }
+
+  function collapseChatGptResponse(container) {
+    const realChildren = Array.from(container.children).filter(isManagedTurnChild);
+    const state = cgResponseStateMap.get(container) || {};
+    container.classList.add('gp-cg-foldable', 'gp-collapsed');
+    ensureChatGptBeforeMatch(container);
+    setChatGptBlocksCollapsed(container, realChildren, true);
+    state.isCollapsed = true;
+    state.pinned = 'collapsed';
+    state.childCount = realChildren.length;
+    cgResponseStateMap.set(container, state);
+
+    const bar = ensureChatGptBar(container);
+    const anchor = realChildren[CG_PREVIEW_BLOCKS];
+    if (anchor && typeof container.insertBefore === 'function') {
+      if (bar.nextSibling !== anchor) container.insertBefore(bar, anchor);
+    } else if (bar.parentElement !== container) {
+      container.appendChild(bar);
+    }
+    const hiddenBlocks = Math.max(0, realChildren.length - CG_PREVIEW_BLOCKS);
+    updateChatGptBarUI(bar, realChildren.length, hiddenBlocks, true, false);
+    updateFabAndStats();
+  }
+
+  function processChatGptResponses(options = {}) {
+    const t0 = performance.now();
+    const { resetPins = false, forceCollapse = null } = options;
+
+    const containers = getChatGptResponseContainers();
+    observeChatGptBlocks(containers);
+
+    const threshold = Math.max(12, Number(cfg.keepRecent) || 48);
+    const effectiveAutoCollapse = cfg.autoCollapse && !sessionExpandedAll;
+
+    let lastBigIdx = -1;
+    for (let i = containers.length - 1; i >= 0; i--) {
+      if (containers[i].children.length >= 3) {
+        lastBigIdx = i;
+        break;
+      }
+    }
+
+    let totalBlocks = 0;
+    let collapsedResponses = 0;
+    let hiddenBlocksTotal = 0;
+
+    for (let i = 0; i < containers.length; i++) {
+      const container = containers[i];
+      const realChildren = Array.from(container.children).filter(isManagedTurnChild);
+      const count = realChildren.length;
+      totalBlocks += count;
+
+      const isLong = count >= threshold;
+      const prev = cgResponseStateMap.get(container);
+      let pinned = resetPins ? null : prev ? prev.pinned : null;
+      if (forceCollapse === true && isLong) pinned = 'collapsed';
+      if (forceCollapse === false && isLong) pinned = 'expanded';
+
+      const shouldCollapse =
+        isLong &&
+        (pinned === 'collapsed' ||
+          (pinned !== 'expanded' && effectiveAutoCollapse && i !== lastBigIdx));
+
+      const showBar = isLong && (shouldCollapse || effectiveAutoCollapse || pinned === 'expanded');
+
+      if (shouldCollapse) {
+        collapsedResponses++;
+        hiddenBlocksTotal += Math.max(0, count - CG_PREVIEW_BLOCKS);
+      }
+
+      if (
+        prev &&
+        prev.childCount === count &&
+        prev.isLong === isLong &&
+        prev.isCollapsed === shouldCollapse &&
+        prev.showBar === showBar &&
+        prev.pinned === pinned
+      ) {
+        continue;
+      }
+
+      if (showBar) {
+        ensureChatGptBeforeMatch(container);
+        container.classList.add('gp-cg-foldable');
+        container.classList.toggle('gp-collapsed', shouldCollapse);
+        setChatGptBlocksCollapsed(container, realChildren, shouldCollapse);
+        const bar = ensureChatGptBar(container);
+        if (shouldCollapse) {
+          const anchor = realChildren[CG_PREVIEW_BLOCKS];
+          if (anchor && typeof container.insertBefore === 'function') {
+            if (bar.nextSibling !== anchor) container.insertBefore(bar, anchor);
+          } else if (bar.parentElement !== container) {
+            container.appendChild(bar);
+          }
+          updateChatGptBarUI(bar, count, Math.max(0, count - CG_PREVIEW_BLOCKS), true, false);
+        } else {
+          if (bar.parentElement !== container || container.children[0] !== bar) {
+            container.prepend(bar);
+          }
+          updateChatGptBarUI(bar, count, 0, false, false);
+        }
+      } else {
+        container.classList.remove('gp-cg-foldable', 'gp-collapsed');
+        setChatGptBlocksCollapsed(container, realChildren, false);
+        const existingBar = container.querySelector(':scope > .gp-turn-bar');
+        if (existingBar && existingBar.parentElement) {
+          existingBar.parentElement.removeChild(existingBar);
+        }
+      }
+
+      cgResponseStateMap.set(container, {
+        childCount: count,
+        isLong,
+        isCollapsed: shouldCollapse,
+        showBar,
+        pinned: isLong ? pinned : null,
+      });
+    }
+
+    lastProcessMs = performance.now() - t0;
+    updateFabAndStats(totalBlocks, collapsedResponses, hiddenBlocksTotal);
+  }
+
+  function processCurrentSite(options = {}) {
+    if (IS_CHATGPT) {
+      processChatGptResponses(options);
+    } else {
+      processGeminiTurns(options);
+    }
+  }
+
   function expandAllTurns() {
     sessionExpandedAll = true;
-    processTurns({ resetPins: true });
+    processCurrentSite({ resetPins: true, forceCollapse: false });
   }
 
   function collapseOlderTurns() {
@@ -744,21 +1434,37 @@
       saveConfig();
       syncPanelUI();
     }
-    processTurns({ resetPins: true });
+    processCurrentSite({ resetPins: true, forceCollapse: IS_CHATGPT ? true : null });
   }
 
   function scheduleProcess() {
     if (scheduleTimer) clearTimeout(scheduleTimer);
     scheduleTimer = setTimeout(() => {
       scheduleTimer = null;
-      processTurns();
+      processCurrentSite();
     }, 200);
   }
 
   function attachObserversIfNeeded() {
     bindScrollFreezers();
 
-    const firstTurn = document.querySelector(SELECTORS.turn);
+    if (IS_CHATGPT) {
+      if (!chatgptBodyObserver && document.body && typeof MutationObserver === 'function') {
+        chatgptBodyObserver = new MutationObserver((records) => {
+          for (let i = 0; i < records.length; i++) {
+            if (records[i].addedNodes && records[i].addedNodes.length > 0) {
+              scheduleProcess();
+              return;
+            }
+          }
+        });
+        chatgptBodyObserver.observe(document.body, { childList: true, subtree: true });
+      }
+      processChatGptResponses();
+      return;
+    }
+
+    const firstTurn = document.querySelector(GEMINI_SELECTORS.turn);
     const parent = firstTurn ? firstTurn.parentElement : null;
 
     if (parent && parent === containerParent && containerParent.isConnected) {
@@ -777,27 +1483,108 @@
         scheduleProcess();
       });
       parentObserver.observe(containerParent, { childList: true, subtree: false });
-      processTurns();
+      processGeminiTurns();
     } else {
       updateFabAndStats(0, 0);
     }
   }
 
-  function updateFabAndStats(knownTotal, knownCollapsed) {
+  // =========================================================================
+  // 4. 统一样式重算测速（安全、即时还原）
+  // =========================================================================
+  function runStyleRecalcBench() {
+    const root = document.documentElement;
+    const body = document.body;
+    if (!root || !body || !body.style || typeof body.style.setProperty !== 'function') return 0;
+    void root.offsetHeight;
+    const t0 = performance.now();
+    body.style.setProperty('--__gp_bench_probe', String(Math.random()));
+    void body.offsetHeight;
+    const t1 = performance.now();
+    if (typeof body.style.removeProperty === 'function') {
+      body.style.removeProperty('--__gp_bench_probe');
+    } else {
+      body.style.setProperty('--__gp_bench_probe', '');
+    }
+    void body.offsetHeight;
+    return Math.round((t1 - t0) * 10) / 10;
+  }
+
+  // =========================================================================
+  // 5. 统一悬浮胶囊与设置面板（零 innerHTML，100% 兼容 Trusted Types）
+  // =========================================================================
+  function updateFabAndStats(knownTotal, knownCollapsed, knownHiddenBlocks) {
     if (!ui.fabBtn) return;
 
+    if (IS_CHATGPT) {
+      let totalBlocks = knownTotal;
+      let collapsedResp = knownCollapsed;
+      let hiddenBlocks = knownHiddenBlocks;
+      if (typeof totalBlocks !== 'number') {
+        const containers = getChatGptResponseContainers();
+        totalBlocks = 0;
+        collapsedResp = 0;
+        hiddenBlocks = 0;
+        for (let i = 0; i < containers.length; i++) {
+          const c = containers[i];
+          const kids = Array.from(c.children).filter(isManagedTurnChild);
+          totalBlocks += kids.length;
+          if (c.classList.contains('gp-collapsed')) {
+            collapsedResp++;
+            hiddenBlocks += Math.max(0, kids.length - CG_PREVIEW_BLOCKS);
+          }
+        }
+      }
+      const virtCount = cfg.enableContentVisibility ? Math.max(0, totalBlocks - (hiddenBlocks || 0)) : 0;
+      const fabText =
+        collapsedResp > 0
+          ? `⚡ ${virtCount} 块 · 已折叠 ${collapsedResp} 条`
+          : totalBlocks > 0
+            ? `⚡ ${virtCount} 块已虚拟化`
+            : '⚡ 防卡顿 v3.0';
+      if (ui.fabBtn.textContent !== fabText) ui.fabBtn.textContent = fabText;
+
+      if (panelOpen && ui.statsEl) {
+        const domCount = document.querySelectorAll('*').length;
+        const katexCount = document.querySelectorAll(CHATGPT_SELECTORS.katex).length;
+        const sc = document.querySelector(CHATGPT_SELECTORS.mainScroller);
+        const hInfo = sc && sc.scrollHeight ? `${Math.round(sc.scrollHeight / 1000)}k px` : '--';
+        const searchHint = SUPPORTS_UNTIL_FOUND ? '支持 Ctrl+F 自动展开' : '降级隐藏模式';
+        ui.statsEl.textContent =
+          `ChatGPT 模式 | ${searchHint}\n` +
+          `内容块：${totalBlocks}（虚拟化 ${virtCount} / 折叠 ${hiddenBlocks || 0}）| 总高 ${hInfo}\n` +
+          `DOM：${domCount.toLocaleString()} | KaTeX：${katexCount} | 拦截警告：${runtimeStats.suppressedWarns}\n` +
+          `拦截遥测：${runtimeStats.blockedTelemetry} | 上次处理：${lastProcessMs.toFixed(1)} ms`;
+
+        if (ui.diagEl) {
+          const warnings = [];
+          if (/\/c\//.test(location.pathname || '') && totalBlocks === 0) {
+            warnings.push('未检测到回复块容器（页面加载中或选择器已变化）');
+          }
+          if (warnings.length > 0) {
+            ui.diagEl.textContent = `⚠ 兼容性提示：${warnings.join('；')}`;
+            ui.diagEl.style.display = 'block';
+          } else {
+            ui.diagEl.style.display = 'none';
+          }
+        }
+      }
+      return;
+    }
+
+    // Gemini 统计与胶囊
     const total =
       typeof knownTotal === 'number'
         ? knownTotal
-        : document.querySelectorAll(SELECTORS.turn).length;
+        : document.querySelectorAll(GEMINI_SELECTORS.turn).length;
     const collapsed =
       typeof knownCollapsed === 'number'
         ? knownCollapsed
-        : document.querySelectorAll(`${SELECTORS.turn}.gp-collapsed`).length;
+        : document.querySelectorAll(`${GEMINI_SELECTORS.turn}.gp-collapsed`).length;
 
     let fabText;
     if (total === 0) {
-      fabText = '⚡ 防卡顿 v2.1';
+      fabText = '⚡ 防卡顿 v3.0';
     } else if (sessionExpandedAll) {
       fabText = `⚡ 全展开 (${total} 轮)`;
     } else if (collapsed > 0) {
@@ -811,23 +1598,22 @@
 
     if (panelOpen && ui.statsEl) {
       const domCount = document.querySelectorAll('*').length;
-      const sidenavItems = document.querySelectorAll(SELECTORS.sidenavItem).length;
-      const codeBlocks = document.querySelectorAll(SELECTORS.codeBlock).length;
-      const katexCount = document.querySelectorAll(SELECTORS.katex).length;
+      const sidenavItems = document.querySelectorAll(GEMINI_SELECTORS.sidenavItem).length;
+      const codeBlocks = document.querySelectorAll(GEMINI_SELECTORS.codeBlock).length;
+      const katexCount = document.querySelectorAll(GEMINI_SELECTORS.katex).length;
       const searchHint = SUPPORTS_UNTIL_FOUND ? '支持 Ctrl+F 自动展开' : '降级隐藏模式';
       ui.statsEl.textContent =
-        `对话：${total} 轮（已折叠 ${collapsed} 轮）| ${searchHint}\n` +
+        `Gemini 模式 | ${total} 轮（已折叠 ${collapsed} 轮）| ${searchHint}\n` +
         `左侧会话：${sidenavItems} 条 | 总 DOM：${domCount.toLocaleString()}\n` +
         `公式：${katexCount} | 代码块：${codeBlocks} | 上次处理：${lastProcessMs.toFixed(1)} ms`;
 
-      // 兼容性诊断
       if (ui.diagEl) {
         const warnings = [];
-        const isChatDetailUrl = /\/app\/[a-zA-Z0-9_-]+/.test(location.pathname);
+        const isChatDetailUrl = /\/app\/[a-zA-Z0-9_-]+/.test(location.pathname || '');
         if (isChatDetailUrl && total === 0) {
           warnings.push('未检测到对话容器（页面加载中或选择器已变化）');
         }
-        if (!document.querySelector(SELECTORS.sidenav)) {
+        if (!document.querySelector(GEMINI_SELECTORS.sidenav)) {
           warnings.push('未检测到左侧栏节点（可能处于窄屏或已改版）');
         }
         if (warnings.length > 0) {
@@ -848,6 +1634,8 @@
     if (ui.chkCV) ui.chkCV.checked = !!cfg.enableContentVisibility;
     if (ui.chkMath) ui.chkMath.checked = !!cfg.hideKatexMathml;
     if (ui.chkFx) ui.chkFx.checked = !!cfg.disableHeavyFx;
+    if (ui.chkWarn) ui.chkWarn.checked = !!cfg.suppressKatexWarn;
+    if (ui.chkTelemetry) ui.chkTelemetry.checked = !!cfg.blockTelemetry;
     if (ui.chkCollapse) ui.chkCollapse.checked = !!cfg.autoCollapse;
     if (ui.keepSelect) ui.keepSelect.value = String(cfg.keepRecent);
   }
@@ -876,21 +1664,25 @@
     syncPanelUI();
   }
 
+  function togglePanel(forceOpen) {
+    if (!ui.panelEl) createUI();
+    if (!ui.panelEl) return;
+    panelOpen = typeof forceOpen === 'boolean' ? forceOpen : !panelOpen;
+    ui.panelEl.classList.toggle('gp-open', panelOpen);
+    if (panelOpen) {
+      syncPanelUI();
+      updateFabAndStats();
+    }
+  }
+
   function createUI() {
-    if (document.getElementById('gp-fab')) return;
+    if (!document.body || document.getElementById('gp-fab')) return;
 
     const fabBtn = document.createElement('button');
     fabBtn.id = 'gp-fab';
     fabBtn.type = 'button';
-    fabBtn.textContent = '⚡ 防卡顿 v2.1';
-    fabBtn.addEventListener('click', () => {
-      panelOpen = !panelOpen;
-      panelEl.classList.toggle('gp-open', panelOpen);
-      if (panelOpen) {
-        syncPanelUI();
-        updateFabAndStats();
-      }
-    });
+    fabBtn.textContent = '⚡ 防卡顿 v3.0';
+    fabBtn.addEventListener('click', () => togglePanel());
 
     const panelEl = document.createElement('div');
     panelEl.id = 'gp-panel';
@@ -898,22 +1690,36 @@
     const title = document.createElement('div');
     title.className = 'gp-panel-title';
     const titleSpan = document.createElement('span');
-    titleSpan.textContent = 'Gemini 防卡顿优化 v2.1';
+    titleSpan.textContent = IS_CHATGPT ? 'ChatGPT 防卡顿优化 v3.0' : 'Gemini 防卡顿优化 v3.0';
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'gp-close-btn';
     closeBtn.setAttribute('aria-label', '关闭面板');
     closeBtn.textContent = '✕';
-    closeBtn.addEventListener('click', () => {
-      panelOpen = false;
-      panelEl.classList.remove('gp-open');
-    });
+    closeBtn.addEventListener('click', () => togglePanel(false));
     title.appendChild(titleSpan);
     title.appendChild(closeBtn);
 
     const statsEl = document.createElement('div');
     statsEl.className = 'gp-stats';
     statsEl.textContent = '统计加载中…';
+
+    // 一键样式重算测速栏
+    const benchRow = document.createElement('div');
+    benchRow.className = 'gp-bench-row';
+    const benchBtn = document.createElement('button');
+    benchBtn.type = 'button';
+    benchBtn.className = 'gp-bench-btn';
+    benchBtn.textContent = '测试样式重算耗时';
+    const benchResEl = document.createElement('span');
+    benchResEl.className = 'gp-bench-res';
+    benchResEl.textContent = '--';
+    benchBtn.addEventListener('click', () => {
+      const ms = runStyleRecalcBench();
+      benchResEl.textContent = `${ms} ms`;
+    });
+    benchRow.appendChild(benchBtn);
+    benchRow.appendChild(benchResEl);
 
     const diagEl = document.createElement('div');
     diagEl.className = 'gp-diag';
@@ -944,7 +1750,7 @@
     rowMode.appendChild(modeSelect);
 
     const sidenavToggle = createToggleRow(
-      '左侧会话栏加速 (防 Hover 重排)',
+      IS_CHATGPT ? '侧边栏会话屏外隔离' : '左侧会话栏加速 (防 Hover 重排)',
       cfg.optimizeSidenav,
       (val) => {
         cfg.optimizeSidenav = val;
@@ -953,7 +1759,7 @@
     );
 
     const sidenavFreezeToggle = createToggleRow(
-      '侧边栏滚动时冻结指针 (极限)',
+      IS_CHATGPT ? '滚动时冻结消息悬停检测 (极限)' : '侧边栏滚动时冻结指针 (极限)',
       cfg.freezeSidenavHoverOnScroll,
       (val) => {
         cfg.freezeSidenavHoverOnScroll = val;
@@ -962,16 +1768,17 @@
     );
 
     const cvToggle = createToggleRow(
-      '主对话区隔离 (含代码块/公式)',
+      IS_CHATGPT ? '块级虚拟渲染 (核心 5~8x 加速)' : '主对话区隔离 (含代码块/公式)',
       cfg.enableContentVisibility,
       (val) => {
         cfg.enableContentVisibility = val;
         onOptionChanged();
+        if (IS_CHATGPT) processChatGptResponses();
       }
     );
 
     const fxToggle = createToggleRow(
-      '禁用大面积模糊与玻璃滤镜',
+      '禁用高开销模糊滤镜与动画',
       cfg.disableHeavyFx,
       (val) => {
         cfg.disableHeavyFx = val;
@@ -988,33 +1795,51 @@
       }
     );
 
+    const warnToggle = createToggleRow(
+      '屏蔽 KaTeX 控制台警告风暴',
+      cfg.suppressKatexWarn,
+      (val) => {
+        cfg.suppressKatexWarn = val;
+        onOptionChanged();
+      }
+    );
+
+    const telemetryToggle = IS_CHATGPT
+      ? createToggleRow('拦截失败的遥测错误重试', cfg.blockTelemetry, (val) => {
+          cfg.blockTelemetry = val;
+          onOptionChanged();
+        })
+      : null;
+
+    // 保持自动折叠复选框为最后一个 checkbox（兼容既有回归测试定位逻辑）
     const collapseToggle = createToggleRow(
-      '自动折叠早期历史轮次',
+      IS_CHATGPT ? '自动折叠超长历史回复' : '自动折叠早期历史轮次',
       cfg.autoCollapse,
       (val) => {
         cfg.autoCollapse = val;
         sessionExpandedAll = false;
         onOptionChanged();
-        processTurns({ resetPins: true });
+        processCurrentSite({ resetPins: true });
       }
     );
 
     const rowKeep = document.createElement('label');
     rowKeep.className = 'gp-row';
     const keepSpan = document.createElement('span');
-    keepSpan.textContent = '保留最近展开轮数';
+    keepSpan.textContent = IS_CHATGPT ? '超长回复折叠阈值' : '保留最近展开轮数';
     const keepSelect = document.createElement('select');
-    [4, 6, 8, 10, 15, 20].forEach((n) => {
+    const keepValues = IS_CHATGPT ? [24, 36, 48, 80, 120] : [4, 6, 8, 10, 15, 20];
+    keepValues.forEach((n) => {
       const opt = document.createElement('option');
       opt.value = String(n);
-      opt.textContent = `最近 ${n} 轮`;
+      opt.textContent = IS_CHATGPT ? `≥ ${n} 块` : `最近 ${n} 轮`;
       keepSelect.appendChild(opt);
     });
     keepSelect.addEventListener('change', () => {
-      cfg.keepRecent = Number(keepSelect.value) || 6;
+      cfg.keepRecent = Number(keepSelect.value) || (IS_CHATGPT ? 48 : 6);
       sessionExpandedAll = false;
       onOptionChanged();
-      processTurns({ resetPins: true });
+      processCurrentSite({ resetPins: true });
     });
     rowKeep.appendChild(keepSpan);
     rowKeep.appendChild(keepSelect);
@@ -1025,7 +1850,7 @@
     const btnFold = document.createElement('button');
     btnFold.className = 'gp-btn';
     btnFold.type = 'button';
-    btnFold.textContent = '收起早期轮次';
+    btnFold.textContent = IS_CHATGPT ? '折叠超长回复' : '收起早期轮次';
     btnFold.addEventListener('click', collapseOlderTurns);
 
     const btnExpand = document.createElement('button');
@@ -1039,6 +1864,7 @@
 
     panelEl.appendChild(title);
     panelEl.appendChild(statsEl);
+    panelEl.appendChild(benchRow);
     panelEl.appendChild(diagEl);
     panelEl.appendChild(rowMode);
     panelEl.appendChild(sidenavToggle.row);
@@ -1046,6 +1872,8 @@
     panelEl.appendChild(cvToggle.row);
     panelEl.appendChild(fxToggle.row);
     panelEl.appendChild(mathToggle.row);
+    panelEl.appendChild(warnToggle.row);
+    if (telemetryToggle) panelEl.appendChild(telemetryToggle.row);
     panelEl.appendChild(collapseToggle.row);
     panelEl.appendChild(rowKeep);
     panelEl.appendChild(btnGroup);
@@ -1057,12 +1885,15 @@
     ui.panelEl = panelEl;
     ui.statsEl = statsEl;
     ui.diagEl = diagEl;
+    ui.benchResEl = benchResEl;
     ui.modeSelect = modeSelect;
     ui.chkSidenav = sidenavToggle.input;
     ui.chkSidenavFreeze = sidenavFreezeToggle.input;
     ui.chkCV = cvToggle.input;
     ui.chkMath = mathToggle.input;
     ui.chkFx = fxToggle.input;
+    ui.chkWarn = warnToggle.input;
+    ui.chkTelemetry = telemetryToggle ? telemetryToggle.input : null;
     ui.chkCollapse = collapseToggle.input;
     ui.keepSelect = keepSelect;
 
@@ -1105,12 +1936,22 @@
     });
   }
 
-  function init() {
+  function registerMenuCommands() {
+    if (typeof GM_registerMenuCommand !== 'function') return;
+    GM_registerMenuCommand(`⚙️ 打开 / 关闭优化面板 (${SITE === 'chatgpt' ? 'ChatGPT' : 'Gemini'})`, () =>
+      togglePanel()
+    );
+    GM_registerMenuCommand('📦 一键折叠长对话', () => collapseOlderTurns());
+    GM_registerMenuCommand('📖 本会话全部展开', () => expandAllTurns());
+  }
+
+  function initDom() {
     injectStyles();
     applyRootClasses();
     createUI();
     hookHistoryNavigation();
     attachObserversIfNeeded();
+    registerMenuCommands();
 
     // 低频兜底检查（3.5s），页面在后台时完全暂停，仅做 O(1) 连接状态确认
     setInterval(() => {
@@ -1121,7 +1962,10 @@
       if (!document.getElementById('gp-fab')) {
         createUI();
       }
-      if (!containerParent || !containerParent.isConnected) {
+      if (IS_CHATGPT) {
+        bindScrollFreezers();
+        processChatGptResponses();
+      } else if (!containerParent || !containerParent.isConnected) {
         attachObserversIfNeeded();
       } else {
         bindScrollFreezers();
@@ -1129,5 +1973,16 @@
     }, 3500);
   }
 
-  init();
+  // document-start 阶段立即安装主世界拦截与根样式
+  installEarlyMainHooks();
+  applyRootClasses();
+  if (document.head || document.documentElement) {
+    injectStyles();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initDom, { once: true });
+  } else {
+    initDom();
+  }
 })();

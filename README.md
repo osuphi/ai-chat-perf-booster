@@ -1,6 +1,6 @@
-# Gemini Web Performance Booster
+# AI Chat Web Performance Booster（Gemini & ChatGPT）
 
-一个用于解决 **Gemini 网页版（`gemini.google.com`）长对话卡顿与左侧会话栏滚动掉帧** 的轻量级油猴（Tampermonkey / Violentmonkey）脚本。
+一个用于解决 **Gemini（`gemini.google.com`）与 ChatGPT（`chatgpt.com` / `chat.openai.com`）网页版长对话、数学公式及侧边栏滚动卡顿** 的轻量级油猴（Tampermonkey / Violentmonkey）脚本。
 
 ## 一键安装
 
@@ -10,29 +10,31 @@
 
 ---
 
-## 为什么 Gemini 网页版越聊越卡？
+## 为什么 Gemini / ChatGPT 网页版越聊越卡？
 
-基于对真实对话页面的 DOM 与样式实测，主要瓶颈集中在以下几点：
-
+### Gemini 网页版瓶颈
 1. **主对话区无虚拟滚动**：`<infinite-scroller>` 仅向上懒加载历史轮次，滚出屏幕数万像素的节点仍 100% 滞留在 DOM 树中（20 轮含公式/代码的对话即可超过 14,000 个 DOM 节点）。
-2. **含代码块的轮次禁用了 `content-visibility: auto`**：官方为部分轮次加了 `.turn-content-visibility`，但包含 `<code-block>` 的轮次未启用该优化，且代码块顶栏使用 `position: sticky`，导致技术类对话渲染压力翻倍。
-3. **KaTeX 双倍 DOM 渲染**：每个数学公式会同时挂载 `.katex-html` 与供屏幕阅读器使用的隐藏 `.katex-mathml`，在数学/算法对话中单公式节点就可能占整页一半。
-4. **左侧会话栏滚动触发逐行 Hover 重排**：侧边栏无虚拟滚动且缺少 `contain` / `content-visibility` 隔离；鼠标滚轮扫过会话列表时，`:hover:has(...)` 动态改变标题右侧 `padding-inline-end` 触发高频行内重排（Reflow），并叠加粘性渐变遮罩层。
-5. **高开销模糊滤镜**：底部输入框及部分玻璃菜单规则使用了大面积 `filter: blur(...)` 与 `backdrop-filter`，加重滚动合成开销。
+2. **含代码块的轮次禁用了 `content-visibility: auto`**：官方为部分轮次加了 `.turn-content-visibility`，但包含 `<code-block>` 的轮次未启用该优化，且代码块顶栏使用 `position: sticky`。
+3. **KaTeX 双倍 DOM 渲染**：每个数学公式会同时挂载 `.katex-html` 与隐藏的 `.katex-mathml`。
+4. **左侧会话栏滚动触发逐行 Hover 重排**：侧边栏无虚拟滚动且缺少 `contain` / `content-visibility` 隔离，鼠标滑过触发 `:hover:has(...)` 改写 `padding-inline-end` 引发高频重排。
+5. **高开销模糊滤镜**：底部输入框及玻璃菜单规则使用了大面积 `filter: blur(...)` 与 `backdrop-filter`。
+
+### ChatGPT 网页版瓶颈（含新版 `startup-v2 / codex-web` DIL 渲染器）
+1. **单轮巨型回复缺少块级虚拟化**：ChatGPT 虽然在轮次级（`[data-virtualized-turn]`）做了虚拟滚动，但在题解/论文等长输出场景下，单条回复本身就能达到 **30,000+ px、400+ 内容块、8,000+ DOM 节点**，全部屏外块都参与样式与布局。
+2. **海量 CSS 规则下的样式重算与强制重排灾难**：新版前端加载 39 份样式表、**28,000+ 条 CSS 规则（含 670+ 个 `:has()`）**，整页样式重算可达 **800–1,160 ms**，跨轮滚动时 `ResizeObserver` 同步强制重排可导致单帧卡死 1 秒以上。
+3. **KaTeX 中文数学警告风暴**：中文写在公式内时 KaTeX 同步狂刷数千条 `console.warn`（`[unicodeTextInMathMode]`），持续拖慢主线程。
+4. **被拦截遥测持续报错重试**：`/ces/v1/telemetry/intake` 被拦截后反复触发 `net::ERR_FAILED`。
 
 ---
 
-## 核心特性（v2.1.0）
+## 核心特性（v3.0.0）
 
-- **增量零冗余 DOM 更新**：基于 `WeakMap` 精确追踪每轮状态，新增回答时不对已折叠的旧轮次执行任何重复 DOM 写入；读写分离批量记录每轮实测高度（`--gp-turn-h`），减少滚动高度跳动。
-- **折叠仍支持 `Ctrl+F` 全文搜索**：在 Chrome / Edge 等支持 `hidden="until-found"` 与 `beforematch` 的浏览器中，折叠轮次既跳过布局/绘制，又能直接被浏览器 `Ctrl+F` 命中并自动展开对应轮次。
-- **三档一键预设模式**：
-  - **兼容模式**：仅做屏外渲染隔离与侧边栏加速，不自动折叠、保留 MathML。
-  - **均衡模式（默认推荐）**：侧边栏加速 + 主对话区隔离 + 自动折叠早期轮次（保留最近 6 轮、支持 `Ctrl+F` 自动展开）+ 禁用大面积模糊，默认保留 MathML 不影响公式复制与读屏。
-  - **极限模式**：进一步开启侧边栏滚动期间冻结指针事件、隐藏 `.katex-mathml`、保留最近 4 轮。
-- **不破坏正常点击与键盘操作**：主对话区与默认模式下的侧边栏滚动均不再禁止点击；折叠条使用原生 `<button>` 并维护 `aria-expanded`，支持 `Tab` 聚焦与键盘展开/收起。
-- **左侧会话栏专属加速**：固定标题右侧留白消灭 Hover 重排 + 屏外 `content-visibility: auto` + 隐藏粘性渐变遮罩 + 左右双区 `contain: layout style paint` 隔离。
-- **低开销事件驱动与兼容性诊断**：基于 History API、`popstate` 与 `visibilitychange` 响应切换（标签页切入后台自动暂停兜底检查），流式输出期间 0 回调；兼容 Google Trusted Types 安全策略；面板内置选择器兼容性提示与上次处理耗时统计。
+- **单脚本双平台自动适配**：自动识别 `gemini.google.com` 与 `chatgpt.com / chat.openai.com`，按站点加载专属优化并独立保存偏好。
+- **ChatGPT 块级虚拟渲染 + 动态高度缓存**：对 `[data-dil-response] > *`（及经典 `.markdown > *` 与侧边栏链接）注入 `content-visibility: auto`，配合 `IntersectionObserver` 缓存实测高度（`--gp-block-h`），实测将长对话整页样式重算耗时从 **~1,160 ms 降至 ~148 ms（约 7.8 倍提速）**。
+- **主世界提前拦截（`document-start`）**：静默拦截 KaTeX `[unicodeTextInMathMode]` 控制台警告风暴，并短路 ChatGPT 失败的 `/ces/v1/telemetry/intake` 重试。
+- **增量零冗余 DOM 更新 + 支持 `Ctrl+F` 自动展开**：Gemini 早期轮次折叠与 ChatGPT 超长回复折叠均基于 `WeakMap` 增量追踪与 `hidden="until-found"` + `beforematch`，折叠后依然可被浏览器 `Ctrl+F` 命中并自动展开，且严格保留页面原有的 `hidden` 属性。
+- **三档一键预设 + 面板一键测速**：提供 **兼容模式 / 均衡模式（推荐）/ 极限模式**，面板内置**「测试样式重算耗时」**按钮，随时验证开关前后效果。
+- **100% 兼容 Trusted Types 安全策略**：全脚本禁止 `innerHTML` / `outerHTML` / `insertAdjacentHTML` / `eval`，支持油猴扩展菜单快捷开关。
 
 ---
 
@@ -44,8 +46,9 @@ node scripts/verify.mjs
 
 该脚本会检查：
 1. JavaScript 语法正确性
-2. UserScript 元数据完整性与 Trusted Types 安全性（禁止 `innerHTML` / `outerHTML` / `insertAdjacentHTML` / `eval`）
-3. 模拟 100 轮对话增量更新回归测试（验证新增第 101 轮时原有 94 个已折叠轮次 DOM 变更次数为 `0`、本会话全展开不被新轮次打断、折叠按钮设置同步等）
+2. UserScript 元数据完整性与 Trusted Types 安全性
+3. Gemini 100 轮对话增量更新、零冗余 DOM 写入、`beforematch` 查找展开、`hidden` 属性所有权及动态子节点监听回归测试
+4. ChatGPT 块级虚拟渲染、`IntersectionObserver` 高度缓存、KaTeX 警告与遥测拦截、超长回复折叠与 `Ctrl+F` 自动展开回归测试
 
 ## License
 

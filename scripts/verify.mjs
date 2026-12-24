@@ -113,6 +113,26 @@ class FakeElement {
     this.children.push(child);
     return child;
   }
+  removeChild(child) {
+    const idx = this.children.indexOf(child);
+    if (idx !== -1) {
+      this.children.splice(idx, 1);
+      if (child.parentElement === this) child.parentElement = null;
+    }
+    return child;
+  }
+  replaceChild(newChild, oldChild) {
+    const idx = this.children.indexOf(oldChild);
+    if (idx !== -1) {
+      if (oldChild.parentElement === this) oldChild.parentElement = null;
+      if (newChild.parentElement && typeof newChild.parentElement.removeChild === 'function') {
+        newChild.parentElement.removeChild(newChild);
+      }
+      newChild.parentElement = this;
+      this.children[idx] = newChild;
+    }
+    return oldChild;
+  }
   prepend(child) {
     child.parentElement = this;
     this.children.unshift(child);
@@ -227,12 +247,22 @@ class FakeMutationObserver {
   constructor(cb) {
     this.cb = cb;
     this.target = null;
+    this.options = null;
+    this.records = [];
     observers.push(this);
   }
-  observe(target) {
+  observe(target, options = {}) {
     this.target = target;
+    this.options = options;
+  }
+  takeRecords() {
+    const pending = this.records.slice();
+    this.records.length = 0;
+    return pending;
   }
   disconnect() {
+    this.options = null;
+    this.records.length = 0;
     this.target = null;
   }
 }
@@ -360,5 +390,483 @@ foldBtn.click();
 assert.equal(autoCollapseCheckbox.checked, true, 'autoCollapse checkbox should stay synced after clicking fold button');
 assert.equal(doc.querySelectorAll('.conversation-container.gp-collapsed').length, 96);
 console.log('✓ Panel checkbox state synchronization test passed');
+
+// 回归测试 1：hidden 属性所有权（不接管已有 hidden，展开仅移除仍为 until-found 的脚本属性）
+function getActiveObservers(target) {
+  return observers.filter((obs) => obs.target === target);
+}
+
+const attrTurn = turnsParent.children[20];
+const attrBar = attrTurn.querySelector(':scope > .gp-turn-bar');
+assert.ok(attrBar);
+
+// 先手动展开，植入页面自带 hidden 与普通子节点，再重新折叠
+attrBar.click();
+assert.equal(attrTurn.classList.contains('gp-collapsed'), false);
+assert.equal(getActiveObservers(attrTurn).length, 0);
+
+const pagePlainHidden = new FakeElement('div');
+pagePlainHidden.setAttribute('hidden', '');
+const pageUntilFound = new FakeElement('div');
+pageUntilFound.setAttribute('hidden', 'until-found');
+const scriptOwned = new FakeElement('div');
+const manualOverwritten = new FakeElement('div');
+const beforeMatchOverwritten = new FakeElement('div');
+const expandAllOverwritten = new FakeElement('div');
+
+attrTurn.appendChild(pagePlainHidden);
+attrTurn.appendChild(pageUntilFound);
+attrTurn.appendChild(scriptOwned);
+attrTurn.appendChild(manualOverwritten);
+attrTurn.appendChild(beforeMatchOverwritten);
+attrTurn.appendChild(expandAllOverwritten);
+
+resetTreeMutations(pagePlainHidden);
+resetTreeMutations(pageUntilFound);
+
+// 重新折叠：已有 hidden="" / until-found 均不碰，普通节点由脚本接管
+attrBar.click();
+assert.equal(attrTurn.classList.contains('gp-collapsed'), true);
+assert.equal(pagePlainHidden.getAttribute('hidden'), '');
+assert.equal(pagePlainHidden.dataset.gpHidden, undefined);
+assert.equal(pagePlainHidden.mutationCount, 0);
+assert.equal(pageUntilFound.getAttribute('hidden'), 'until-found');
+assert.equal(pageUntilFound.dataset.gpHidden, undefined);
+assert.equal(pageUntilFound.mutationCount, 0);
+assert.equal(scriptOwned.getAttribute('hidden'), 'until-found');
+assert.equal(scriptOwned.dataset.gpHidden, '1');
+assert.equal(manualOverwritten.getAttribute('hidden'), 'until-found');
+assert.equal(manualOverwritten.dataset.gpHidden, '1');
+
+// 折叠期间页面将 manualOverwritten 改为普通 hidden=""，手动展开应保留 hidden="" 且撤销脚本标记
+manualOverwritten.setAttribute('hidden', '');
+attrBar.click();
+assert.equal(attrTurn.classList.contains('gp-collapsed'), false);
+assert.equal(scriptOwned.hasAttribute('hidden'), false);
+assert.equal(scriptOwned.dataset.gpHidden, undefined);
+assert.equal(manualOverwritten.getAttribute('hidden'), '');
+assert.equal(manualOverwritten.dataset.gpHidden, undefined);
+assert.equal(pagePlainHidden.getAttribute('hidden'), '');
+assert.equal(pagePlainHidden.mutationCount, 0);
+assert.equal(pageUntilFound.getAttribute('hidden'), 'until-found');
+assert.equal(pageUntilFound.mutationCount, 0);
+
+// 再次折叠：已变为普通 hidden 的节点不再被脚本接管
+resetTreeMutations(manualOverwritten);
+attrBar.click();
+assert.equal(manualOverwritten.getAttribute('hidden'), '');
+assert.equal(manualOverwritten.dataset.gpHidden, undefined);
+assert.equal(manualOverwritten.mutationCount, 0);
+assert.equal(beforeMatchOverwritten.getAttribute('hidden'), 'until-found');
+assert.equal(beforeMatchOverwritten.dataset.gpHidden, '1');
+
+// beforematch 自动展开：保留页面改写的普通 hidden=""，仅移除脚本仍为 until-found 的节点
+beforeMatchOverwritten.setAttribute('hidden', '');
+attrTurn.dispatchEvent('beforematch');
+assert.equal(attrTurn.classList.contains('gp-collapsed'), false);
+assert.equal(getActiveObservers(attrTurn).length, 0);
+assert.equal(scriptOwned.hasAttribute('hidden'), false);
+assert.equal(scriptOwned.dataset.gpHidden, undefined);
+assert.equal(beforeMatchOverwritten.getAttribute('hidden'), '');
+assert.equal(beforeMatchOverwritten.dataset.gpHidden, undefined);
+assert.equal(pagePlainHidden.getAttribute('hidden'), '');
+assert.equal(pagePlainHidden.mutationCount, 0);
+assert.equal(pageUntilFound.getAttribute('hidden'), 'until-found');
+assert.equal(pageUntilFound.mutationCount, 0);
+
+// 重新折叠后测试“本会话全展开”与再次“收起早期轮次”
+attrBar.click();
+assert.equal(expandAllOverwritten.getAttribute('hidden'), 'until-found');
+assert.equal(expandAllOverwritten.dataset.gpHidden, '1');
+expandAllOverwritten.setAttribute('hidden', '');
+
+expandBtn.click();
+assert.equal(doc.querySelectorAll('.conversation-container.gp-collapsed').length, 0);
+assert.equal(
+  observers.filter((obs) => obs.target && obs.target !== turnsParent).length,
+  0,
+  'All per-turn observers should be disconnected after expand-all'
+);
+assert.equal(scriptOwned.hasAttribute('hidden'), false);
+assert.equal(scriptOwned.dataset.gpHidden, undefined);
+assert.equal(expandAllOverwritten.getAttribute('hidden'), '');
+assert.equal(expandAllOverwritten.dataset.gpHidden, undefined);
+assert.equal(pagePlainHidden.getAttribute('hidden'), '');
+assert.equal(pagePlainHidden.mutationCount, 0);
+assert.equal(pageUntilFound.getAttribute('hidden'), 'until-found');
+assert.equal(pageUntilFound.mutationCount, 0);
+
+resetTreeMutations(expandAllOverwritten);
+foldBtn.click();
+assert.equal(doc.querySelectorAll('.conversation-container.gp-collapsed').length, 96);
+assert.equal(scriptOwned.getAttribute('hidden'), 'until-found');
+assert.equal(scriptOwned.dataset.gpHidden, '1');
+assert.equal(expandAllOverwritten.getAttribute('hidden'), '');
+assert.equal(expandAllOverwritten.dataset.gpHidden, undefined);
+assert.equal(expandAllOverwritten.mutationCount, 0);
+assert.equal(pagePlainHidden.mutationCount, 0);
+assert.equal(pageUntilFound.mutationCount, 0);
+console.log('✓ Hidden attribute ownership regression test passed');
+
+// 回归测试 2：折叠轮动态直接子节点监听、跳过规则、节点移出重用、快速展开时序与监听清理
+const dynTurn = turnsParent.children[30];
+const dynBar = dynTurn.querySelector(':scope > .gp-turn-bar');
+const otherTurn = turnsParent.children[31];
+const otherBar = otherTurn.querySelector(':scope > .gp-turn-bar');
+const activeTurn = turnsParent.children[turnsParent.children.length - 1];
+assert.ok(dynBar && otherBar);
+
+// 仅折叠轮绑定 childList:true, subtree:false，活跃轮不绑定，且不重复绑定
+let dynObservers = getActiveObservers(dynTurn);
+assert.equal(dynObservers.length, 1);
+assert.equal(dynObservers[0].options.childList, true);
+assert.equal(dynObservers[0].options.subtree, false);
+assert.equal(getActiveObservers(activeTurn).length, 0);
+
+foldBtn.click();
+dynObservers = getActiveObservers(dynTurn);
+assert.equal(dynObservers.length, 1, 'Should not bind duplicate child observers');
+
+const dynObs = dynObservers[0];
+resetTreeMutations(dynTurn);
+resetTreeMutations(otherTurn);
+assert.equal(timers.length, 0);
+
+// 追加直接子节点：仅处理新增未设 hidden 的直接子元素，跳过折叠栏、文本、已离开及已有 hidden 元素
+const appendedNormal = new FakeElement('div');
+const appendedPageHidden = new FakeElement('div');
+appendedPageHidden.setAttribute('hidden', '');
+resetTreeMutations(appendedPageHidden);
+const appendedPageUntilFound = new FakeElement('div');
+appendedPageUntilFound.setAttribute('hidden', 'until-found');
+resetTreeMutations(appendedPageUntilFound);
+const textNode = { nodeType: 3, textContent: 'stream chunk', parentElement: dynTurn };
+const detachedNode = new FakeElement('div');
+
+dynTurn.appendChild(appendedNormal);
+dynTurn.appendChild(appendedPageHidden);
+dynTurn.appendChild(appendedPageUntilFound);
+
+dynObs.cb([
+  {
+    type: 'childList',
+    target: dynTurn,
+    addedNodes: [appendedNormal, appendedPageHidden, appendedPageUntilFound, textNode, detachedNode, dynBar],
+    removedNodes: [],
+  },
+]);
+
+assert.equal(appendedNormal.getAttribute('hidden'), 'until-found');
+assert.equal(appendedNormal.dataset.gpHidden, '1');
+assert.equal(appendedPageHidden.getAttribute('hidden'), '');
+assert.equal(appendedPageHidden.dataset.gpHidden, undefined);
+assert.equal(appendedPageHidden.mutationCount, 0);
+assert.equal(appendedPageUntilFound.getAttribute('hidden'), 'until-found');
+assert.equal(appendedPageUntilFound.dataset.gpHidden, undefined);
+assert.equal(appendedPageUntilFound.mutationCount, 0);
+assert.equal(detachedNode.hasAttribute('hidden'), false);
+assert.equal(detachedNode.dataset.gpHidden, undefined);
+assert.equal(detachedNode.mutationCount, 0);
+assert.equal(dynBar.hasAttribute('hidden'), false);
+assert.equal(dynBar.mutationCount, 0);
+assert.equal(dynTurn.children[1].mutationCount, 0, 'Existing sibling should not be rewritten');
+assert.equal(dynTurn.children[2].mutationCount, 0, 'Existing sibling should not be rewritten');
+assert.equal(sumTreeMutations(otherTurn), 0, 'Unrelated collapsed turn should remain untouched');
+assert.equal(timers.length, 0, 'Dynamic child update should not schedule processTurns');
+
+// 替换直接子节点并移出重用到活跃轮：新节点折叠，旧节点不遗留脚本 hidden
+const replacementChild = new FakeElement('section');
+dynTurn.replaceChild(replacementChild, appendedNormal);
+activeTurn.appendChild(appendedNormal);
+dynObs.cb([
+  {
+    type: 'childList',
+    target: dynTurn,
+    addedNodes: [replacementChild],
+    removedNodes: [appendedNormal],
+  },
+]);
+assert.equal(replacementChild.getAttribute('hidden'), 'until-found');
+assert.equal(replacementChild.dataset.gpHidden, '1');
+assert.equal(appendedNormal.hasAttribute('hidden'), false);
+assert.equal(appendedNormal.dataset.gpHidden, undefined);
+
+// 快速展开前移除（takeRecords 时序）与展开后停止观察、重折恢复观察
+const lateAdded = new FakeElement('div');
+dynTurn.removeChild(replacementChild);
+dynTurn.appendChild(lateAdded);
+dynObs.records.push({
+  type: 'childList',
+  target: dynTurn,
+  addedNodes: [lateAdded],
+  removedNodes: [replacementChild],
+});
+
+dynBar.click();
+assert.equal(dynTurn.classList.contains('gp-collapsed'), false);
+assert.equal(getActiveObservers(dynTurn).length, 0, 'Observer should stop on expand');
+assert.equal(replacementChild.hasAttribute('hidden'), false, 'Node removed right before expand should be restored');
+assert.equal(replacementChild.dataset.gpHidden, undefined);
+assert.equal(lateAdded.hasAttribute('hidden'), false, 'Node added right before expand should stay visible');
+assert.equal(lateAdded.dataset.gpHidden, undefined);
+
+// 断开后的旧回调即使被触发也不应再修改节点
+const postExpandChild = new FakeElement('div');
+dynTurn.appendChild(postExpandChild);
+dynObs.cb([{ type: 'childList', target: dynTurn, addedNodes: [postExpandChild], removedNodes: [] }]);
+assert.equal(postExpandChild.hasAttribute('hidden'), false);
+assert.equal(postExpandChild.dataset.gpHidden, undefined);
+
+// 重新折叠应恢复观察，且能处理后续新增子节点与跨折叠轮移动
+dynBar.click();
+dynObservers = getActiveObservers(dynTurn);
+assert.equal(dynObservers.length, 1, 'Observer should resume on re-collapse');
+assert.equal(lateAdded.getAttribute('hidden'), 'until-found');
+assert.equal(postExpandChild.getAttribute('hidden'), 'until-found');
+
+const afterRefoldChild = new FakeElement('div');
+dynTurn.appendChild(afterRefoldChild);
+dynObservers[0].cb([
+  {
+    type: 'childList',
+    target: dynTurn,
+    addedNodes: [afterRefoldChild],
+    removedNodes: [],
+  },
+]);
+assert.equal(afterRefoldChild.getAttribute('hidden'), 'until-found');
+assert.equal(afterRefoldChild.dataset.gpHidden, '1');
+
+// 节点在两个折叠轮之间迁移时保持折叠，待目标轮展开时正确恢复
+dynTurn.removeChild(afterRefoldChild);
+otherTurn.appendChild(afterRefoldChild);
+dynObservers[0].cb([{ type: 'childList', target: dynTurn, addedNodes: [], removedNodes: [afterRefoldChild] }]);
+getActiveObservers(otherTurn)[0].cb([{ type: 'childList', target: otherTurn, addedNodes: [afterRefoldChild], removedNodes: [] }]);
+assert.equal(afterRefoldChild.getAttribute('hidden'), 'until-found');
+assert.equal(afterRefoldChild.dataset.gpHidden, '1');
+
+otherBar.click();
+assert.equal(getActiveObservers(otherTurn).length, 0);
+assert.equal(afterRefoldChild.hasAttribute('hidden'), false);
+assert.equal(afterRefoldChild.dataset.gpHidden, undefined);
+console.log('✓ Dynamic collapsed children & observer lifecycle regression test passed');
+
+// =========================================================================
+// 4. ChatGPT 模式回归测试（站点识别、KaTeX 警告拦截、遥测短路、块级高度缓存、超长回复折叠与 Ctrl+F 自动展开）
+// =========================================================================
+{
+  const cgDoc = {
+    hidden: false,
+    readyState: 'complete',
+    documentElement: new FakeElement('html'),
+    head: new FakeElement('head'),
+    body: new FakeElement('body'),
+    createElement: (tag) => new FakeElement(tag),
+    getElementById: (id) => cgDoc.body._walk((e) => e.id === id)[0] || null,
+    querySelector: (sel) => cgDoc.body.querySelector(sel),
+    querySelectorAll: (sel) => cgDoc.body.querySelectorAll(sel),
+    addEventListener: () => {},
+  };
+  cgDoc.documentElement.appendChild(cgDoc.head);
+  cgDoc.documentElement.appendChild(cgDoc.body);
+
+  // Enhance FakeElement with insertBefore and ChatGPT selector support on cgDoc
+  const origQueryAll = FakeElement.prototype.querySelectorAll;
+  const origQuery = FakeElement.prototype.querySelector;
+  FakeElement.prototype.insertBefore = function (newChild, refChild) {
+    if (newChild.parentElement && typeof newChild.parentElement.removeChild === 'function') {
+      newChild.parentElement.removeChild(newChild);
+    }
+    const idx = this.children.indexOf(refChild);
+    newChild.parentElement = this;
+    if (idx === -1) this.children.push(newChild);
+    else this.children.splice(idx, 0, newChild);
+    this._recordMutation('insertBefore');
+    return newChild;
+  };
+  Object.defineProperty(FakeElement.prototype, 'nextSibling', {
+    configurable: true,
+    get() {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx >= 0 && idx + 1 < this.parentElement.children.length
+        ? this.parentElement.children[idx + 1]
+        : null;
+    },
+  });
+  FakeElement.prototype.querySelectorAll = function (sel) {
+    if (sel === '[data-dil-response]') {
+      return this._walk((e) => e.hasAttribute('data-dil-response'));
+    }
+    if (sel === '.thread-scroll-container') {
+      return this._walk((e) => e.classList.contains('thread-scroll-container'));
+    }
+    return origQueryAll.call(this, sel);
+  };
+  FakeElement.prototype.querySelector = function (sel) {
+    if (sel === '.thread-scroll-container') {
+      return this._walk((e) => e.classList.contains('thread-scroll-container'))[0] || null;
+    }
+    if (sel === 'nav') return this._walk((e) => e.tagName === 'NAV')[0] || null;
+    if (sel === 'main') return this._walk((e) => e.tagName === 'MAIN')[0] || null;
+    return origQuery.call(this, sel);
+  };
+
+  const sc = new FakeElement('div');
+  sc.className = 'thread-scroll-container';
+  sc.scrollHeight = 118000;
+  cgDoc.body.appendChild(sc);
+
+  // 构造 2 条回复：第 1 条为 60 块超长回复（含 1 个页面自带 hidden="" 节点），第 2 条为最新回复（10 块）
+  const longResp = new FakeElement('div');
+  longResp.setAttribute('data-dil-response', '');
+  for (let i = 0; i < 60; i++) {
+    const p = new FakeElement('p');
+    p.textContent = `Block #${i}`;
+    if (i === 12) p.setAttribute('hidden', ''); // 页面自带 hidden，不应被脚本改写
+    longResp.appendChild(p);
+  }
+  const latestResp = new FakeElement('div');
+  latestResp.setAttribute('data-dil-response', '');
+  for (let i = 0; i < 10; i++) {
+    const p = new FakeElement('p');
+    p.textContent = `Latest #${i}`;
+    latestResp.appendChild(p);
+  }
+  sc.appendChild(longResp);
+  sc.appendChild(latestResp);
+
+  const ioInstances = [];
+  class FakeIntersectionObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.targets = [];
+      ioInstances.push(this);
+    }
+    observe(el) {
+      this.targets.push(el);
+    }
+    disconnect() {
+      this.targets = [];
+    }
+  }
+
+  let passedWarns = 0;
+  const cgConsole = {
+    warn: () => { passedWarns++; },
+    log: () => {},
+  };
+  let passedFetches = 0;
+  let passedBeacons = 0;
+  const cgWin = {
+    onscrollend: null,
+    addEventListener: () => {},
+    console: cgConsole,
+    Response: class FakeResponse {
+      constructor(_body, init) {
+        this.status = init?.status ?? 200;
+      }
+    },
+    fetch: () => {
+      passedFetches++;
+      return Promise.resolve({ status: 200 });
+    },
+    navigator: {
+      sendBeacon: () => {
+        passedBeacons++;
+        return true;
+      },
+    },
+  };
+
+  const cgStyles = [];
+  const cgSandbox = {
+    window: cgWin,
+    unsafeWindow: cgWin,
+    document: cgDoc,
+    location: {
+      hostname: 'chatgpt.com',
+      href: 'https://chatgpt.com/c/6b2ccd06-1a5c-83ee-a328-2d338a622625',
+      pathname: '/c/6b2ccd06-1a5c-83ee-a328-2d338a622625',
+    },
+    history: { pushState: () => {}, replaceState: () => {} },
+    localStorage: {
+      _map: new Map(),
+      getItem(k) { return this._map.get(k) ?? null; },
+      setItem(k, v) { this._map.set(k, String(v)); },
+    },
+    performance: { now: () => Date.now() },
+    MutationObserver: FakeMutationObserver,
+    IntersectionObserver: FakeIntersectionObserver,
+    GM_addStyle: (css) => cgStyles.push(css),
+    GM_registerMenuCommand: () => {},
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    console: cgConsole,
+  };
+
+  vm.runInNewContext(source, cgSandbox);
+
+  // 4a. 注入了 ChatGPT 专属块级 content-visibility 规则
+  assert.ok(
+    cgStyles.some((css) => css.includes('[data-dil-response] > *:not(.gp-turn-bar)') && css.includes('content-visibility: auto')),
+    'ChatGPT CSS should include block-level content-visibility: auto'
+  );
+  assert.ok(cgDoc.documentElement.classList.contains('gp-opt-cv'));
+
+  // 4b. 验证 IntersectionObserver 观察了所有内容块并能写入 --gp-block-h
+  assert.ok(ioInstances.length >= 1);
+  assert.equal(ioInstances[0].targets.length, 70);
+  ioInstances[0].cb([{ isIntersecting: true, target: longResp.children[0], boundingClientRect: { height: 96.4 } }]);
+  assert.equal(longResp.children[0].style.getPropertyValue('--gp-block-h'), '96px');
+
+  // 4c. 验证 KaTeX 警告拦截与正常警告放行
+  cgWin.console.warn('LaTeX-incompatible input and strict mode is set to \'warn\': Unicode text character "原" [unicodeTextInMathMode]');
+  cgWin.console.warn('Real app warning');
+  assert.equal(passedWarns, 1, 'KaTeX unicodeTextInMathMode warning should be suppressed while real warnings pass');
+
+  // 4d. 验证失败遥测请求被短路为 204，普通接口放行
+  const telRes = await cgWin.fetch('https://chatgpt.com/ces/v1/telemetry/intake?ddforward=1');
+  assert.equal(telRes.status, 204);
+  assert.equal(passedFetches, 0);
+  await cgWin.fetch('https://chatgpt.com/backend-api/conversation');
+  assert.equal(passedFetches, 1);
+  assert.equal(cgWin.navigator.sendBeacon('https://chatgpt.com/ces/v1/telemetry/intake', '{}'), true);
+  assert.equal(passedBeacons, 0);
+
+  // 4e. 点击“折叠超长回复”：保留前 6 块预览、第 6..59 块用 hidden="until-found" 折叠，页面自带 hidden="" 不被接管
+  const cgPanel = cgDoc.getElementById('gp-panel');
+  const cgButtons = cgPanel._walk((e) => e.tagName === 'BUTTON');
+  const cgFoldBtn = cgButtons.find((b) => b.textContent === '折叠超长回复');
+  assert.ok(cgFoldBtn, 'ChatGPT panel should have fold button');
+  cgFoldBtn.click();
+
+  assert.ok(longResp.classList.contains('gp-collapsed'));
+  assert.equal(longResp.children[0].hasAttribute('hidden'), false, 'Preview blocks should stay visible');
+  assert.equal(longResp.children[5].hasAttribute('hidden'), false, 'Preview block #6 should stay visible');
+  const cgBar = longResp.querySelector(':scope > .gp-turn-bar');
+  assert.ok(cgBar && cgBar.tagName === 'BUTTON');
+  assert.equal(cgBar.getAttribute('aria-expanded'), 'false');
+
+  // 找出所有原始 P 节点检查 hidden 状态
+  const pNodes = longResp.children.filter((c) => c.tagName === 'P');
+  assert.equal(pNodes[6].getAttribute('hidden'), 'until-found');
+  assert.equal(pNodes[6].dataset.gpHidden, '1');
+  assert.equal(pNodes[12].getAttribute('hidden'), '', 'Page-owned hidden="" must not be overwritten');
+  assert.equal(pNodes[12].dataset.gpHidden, undefined);
+
+  // 4f. 模拟 Ctrl+F beforematch 自动展开，保留页面自带 hidden=""
+  longResp.dispatchEvent('beforematch');
+  assert.equal(longResp.classList.contains('gp-collapsed'), false);
+  assert.equal(pNodes[6].hasAttribute('hidden'), false);
+  assert.equal(pNodes[12].getAttribute('hidden'), '');
+
+  // Restore prototypes
+  FakeElement.prototype.querySelectorAll = origQueryAll;
+  FakeElement.prototype.querySelector = origQuery;
+  console.log('✓ ChatGPT mode regression tests passed (block CV, IO height cache, KaTeX warn & telemetry filter, until-found fold & Ctrl+F expand)');
+}
 
 console.log('\nAll checks passed successfully!');
