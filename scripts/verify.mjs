@@ -736,21 +736,6 @@ console.log('✓ Dynamic collapsed children & observer lifecycle regression test
   sc.appendChild(longResp);
   sc.appendChild(latestResp);
 
-  const ioInstances = [];
-  class FakeIntersectionObserver {
-    constructor(cb) {
-      this.cb = cb;
-      this.targets = [];
-      ioInstances.push(this);
-    }
-    observe(el) {
-      this.targets.push(el);
-    }
-    disconnect() {
-      this.targets = [];
-    }
-  }
-
   let passedWarns = 0;
   const cgConsole = {
     warn: () => { passedWarns++; },
@@ -758,10 +743,21 @@ console.log('✓ Dynamic collapsed children & observer lifecycle regression test
   };
   let passedFetches = 0;
   let passedBeacons = 0;
+  let origZoomReads = 0;
+  class FakePageElement {}
+  Object.defineProperty(FakePageElement.prototype, 'currentCSSZoom', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      origZoomReads++;
+      return 1;
+    },
+  });
   const cgWin = {
     onscrollend: null,
     addEventListener: () => {},
     console: cgConsole,
+    Element: FakePageElement,
     Response: class FakeResponse {
       constructor(_body, init) {
         this.status = init?.status ?? 200;
@@ -797,7 +793,6 @@ console.log('✓ Dynamic collapsed children & observer lifecycle regression test
     },
     performance: { now: () => Date.now() },
     MutationObserver: FakeMutationObserver,
-    IntersectionObserver: FakeIntersectionObserver,
     GM_addStyle: (css) => cgStyles.push(css),
     GM_registerMenuCommand: () => {},
     setTimeout: (fn) => { fn(); return 1; },
@@ -809,25 +804,38 @@ console.log('✓ Dynamic collapsed children & observer lifecycle regression test
 
   vm.runInNewContext(source, cgSandbox);
 
-  // 4a. 注入了 ChatGPT 专属块级 content-visibility 规则
+  // 4a. 注入了 ChatGPT 纯 CSS 零重排块级 content-visibility 规则（不含 .gp-scrolling class 污染）
   assert.ok(
-    cgStyles.some((css) => css.includes('[data-dil-response] > *:not(.gp-turn-bar)') && css.includes('content-visibility: auto')),
-    'ChatGPT CSS should include block-level content-visibility: auto'
+    cgStyles.some(
+      (css) =>
+        css.includes('[data-dil-response] > *:not(.gp-turn-bar)') &&
+        css.includes('content-visibility: auto') &&
+        css.includes('contain-intrinsic-block-size: auto 72px')
+    ),
+    'ChatGPT CSS should include zero-reflow block-level content-visibility: auto'
   );
   assert.ok(cgDoc.documentElement.classList.contains('gp-opt-cv'));
 
-  // 4b. 验证 IntersectionObserver 观察了所有内容块并能写入 --gp-block-h
-  assert.ok(ioInstances.length >= 1);
-  assert.equal(ioInstances[0].targets.length, 70);
-  ioInstances[0].cb([{ isIntersecting: true, target: longResp.children[0], boundingClientRect: { height: 96.4 } }]);
-  assert.equal(longResp.children[0].style.getPropertyValue('--gp-block-h'), '96px');
+  // 4b. 验证滚动 .thread-scroll-container 不会向其添加 .gp-scrolling class（避免触发 652047.js 祖先 MutationObserver 重排）
+  sc.dispatchEvent('scroll');
+  assert.equal(sc.classList.contains('gp-scrolling'), false, 'ChatGPT scroller must not toggle .gp-scrolling');
 
-  // 4c. 验证 KaTeX 警告拦截与正常警告放行
+  // 4c. 验证 currentCSSZoom 强制重排防护（默认均衡模式下直接返回 1，不触发原始 getter）
+  const sampleZoomEl = new FakePageElement();
+  assert.equal(sampleZoomEl.currentCSSZoom, 1);
+  assert.equal(origZoomReads, 0, 'currentCSSZoom getter should be guarded to prevent forced style recalc');
+
+  // 4d. 验证面板开关使用自定义 .gp-switch-track（防止 Tailwind 重置导致 0x0 不可见）
+  const cgPanel = cgDoc.getElementById('gp-panel');
+  const switchTracks = cgPanel._walk((e) => e.classList.contains('gp-switch-track'));
+  assert.ok(switchTracks.length >= 7, 'Panel should render custom visible toggle switches');
+
+  // 4e. 验证 KaTeX 警告拦截与正常警告放行
   cgWin.console.warn('LaTeX-incompatible input and strict mode is set to \'warn\': Unicode text character "原" [unicodeTextInMathMode]');
   cgWin.console.warn('Real app warning');
   assert.equal(passedWarns, 1, 'KaTeX unicodeTextInMathMode warning should be suppressed while real warnings pass');
 
-  // 4d. 验证失败遥测请求被短路为 204，普通接口放行
+  // 4f. 验证失败遥测请求被短路为 204，普通接口放行
   const telRes = await cgWin.fetch('https://chatgpt.com/ces/v1/telemetry/intake?ddforward=1');
   assert.equal(telRes.status, 204);
   assert.equal(passedFetches, 0);
@@ -836,8 +844,7 @@ console.log('✓ Dynamic collapsed children & observer lifecycle regression test
   assert.equal(cgWin.navigator.sendBeacon('https://chatgpt.com/ces/v1/telemetry/intake', '{}'), true);
   assert.equal(passedBeacons, 0);
 
-  // 4e. 点击“折叠超长回复”：保留前 6 块预览、第 6..59 块用 hidden="until-found" 折叠，页面自带 hidden="" 不被接管
-  const cgPanel = cgDoc.getElementById('gp-panel');
+  // 4g. 点击“折叠超长回复”：保留前 6 块预览、第 6..59 块用 hidden="until-found" 折叠，页面自带 hidden="" 不被接管
   const cgButtons = cgPanel._walk((e) => e.tagName === 'BUTTON');
   const cgFoldBtn = cgButtons.find((b) => b.textContent === '折叠超长回复');
   assert.ok(cgFoldBtn, 'ChatGPT panel should have fold button');
@@ -857,7 +864,7 @@ console.log('✓ Dynamic collapsed children & observer lifecycle regression test
   assert.equal(pNodes[12].getAttribute('hidden'), '', 'Page-owned hidden="" must not be overwritten');
   assert.equal(pNodes[12].dataset.gpHidden, undefined);
 
-  // 4f. 模拟 Ctrl+F beforematch 自动展开，保留页面自带 hidden=""
+  // 4h. 模拟 Ctrl+F beforematch 自动展开，保留页面自带 hidden=""
   longResp.dispatchEvent('beforematch');
   assert.equal(longResp.classList.contains('gp-collapsed'), false);
   assert.equal(pNodes[6].hasAttribute('hidden'), false);
@@ -866,7 +873,7 @@ console.log('✓ Dynamic collapsed children & observer lifecycle regression test
   // Restore prototypes
   FakeElement.prototype.querySelectorAll = origQueryAll;
   FakeElement.prototype.querySelector = origQuery;
-  console.log('✓ ChatGPT mode regression tests passed (block CV, IO height cache, KaTeX warn & telemetry filter, until-found fold & Ctrl+F expand)');
+  console.log('✓ ChatGPT mode regression tests passed (zero-reflow block CV, currentCSSZoom guard, visible toggle switches, KaTeX warn & telemetry filter, until-found fold & Ctrl+F expand)');
 }
 
 console.log('\nAll checks passed successfully!');

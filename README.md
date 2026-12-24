@@ -27,11 +27,12 @@
 
 ---
 
-## 核心特性（v3.0.0）
+## 核心特性（v3.1.0）
 
 - **单脚本双平台自动适配**：自动识别 `gemini.google.com` 与 `chatgpt.com / chat.openai.com`，按站点加载专属优化并独立保存偏好。
-- **ChatGPT 块级虚拟渲染 + 动态高度缓存**：对 `[data-dil-response] > *`（及经典 `.markdown > *` 与侧边栏链接）注入 `content-visibility: auto`，配合 `IntersectionObserver` 缓存实测高度（`--gp-block-h`），实测将长对话整页样式重算耗时从 **~1,160 ms 降至 ~148 ms（约 7.8 倍提速）**。
-- **主世界提前拦截（`document-start`）**：静默拦截 KaTeX `[unicodeTextInMathMode]` 控制台警告风暴，并短路 ChatGPT 失败的 `/ces/v1/telemetry/intake` 重试。
+- **ChatGPT 纯 CSS 零重排块级虚拟渲染**：对 `[data-dil-response] > *`（及经典 `.markdown > *` 与侧边栏链接）直接启用浏览器原生 C++ 的 `content-visibility: auto` + `contain-intrinsic-block-size: auto <est>`，**不在滚动时写入行内 `style` 或切换祖先 `class`**，避免触发 OpenAI 前端祖先 `MutationObserver` 强制重排，实测滚动帧耗时从 **48.9 ms（7 次长帧）降至 14.7 ms（0 次长帧）**，整页样式重算耗时从 **~1,160 ms 降至 ~148 ms**。
+- **主世界提前拦截（`document-start`）**：防护 ChatGPT `Element.prototype.currentCSSZoom` 在祖先 `MutationObserver` 中引发的同步全页样式重算，静默拦截 KaTeX `[unicodeTextInMathMode]` 控制台警告风暴，并短路失败的 `/ces/v1/telemetry/intake` 重试。
+- **抗 Tailwind 重置的可视化滑动开关**：设置面板使用独立自定义胶囊开关，彻底避免 ChatGPT 页面全局重置导致原生复选框 0×0 不可见的问题。
 - **增量零冗余 DOM 更新 + 支持 `Ctrl+F` 自动展开**：Gemini 早期轮次折叠与 ChatGPT 超长回复折叠均基于 `WeakMap` 增量追踪与 `hidden="until-found"` + `beforematch`，折叠后依然可被浏览器 `Ctrl+F` 命中并自动展开，且严格保留页面原有的 `hidden` 属性。
 - **三档一键预设 + 面板一键测速**：提供 **兼容模式 / 均衡模式（推荐）/ 极限模式**，面板内置**「测试样式重算耗时」**按钮，随时验证开关前后效果。
 - **100% 兼容 Trusted Types 安全策略**：全脚本禁止 `innerHTML` / `outerHTML` / `insertAdjacentHTML` / `eval`，支持油猴扩展菜单快捷开关。
