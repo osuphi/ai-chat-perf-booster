@@ -189,6 +189,9 @@ class FakeElement {
     if (sel === 'gem-nav-list-item[data-test-id="conversation"]') return [];
     if (sel === 'code-block') return [];
     if (sel === '.katex') return [];
+    if (sel === '.query-text-line') {
+      return this._walk((e) => e.classList.contains('query-text-line'));
+    }
     return [];
   }
   querySelector(sel) {
@@ -230,7 +233,19 @@ function createTurn(i) {
   const turn = new FakeElement('div');
   turn.className = 'conversation-container';
   const q = new FakeElement('user-query');
-  q.textContent = `Question #${i}: analyze recursion complexity`;
+  if (i === 1) {
+    // 模拟真实 Gemini DOM：读屏隐藏标题 + 可见 .query-text-line
+    const sr = new FakeElement('h5');
+    sr.className = 'cdk-visually-hidden screen-reader-user-query-label';
+    sr.textContent = '你说 PC → AR是什么意思';
+    const line = new FakeElement('p');
+    line.className = 'query-text-line';
+    line.textContent = 'PC → AR是什么意思';
+    q.appendChild(sr);
+    q.appendChild(line);
+  } else {
+    q.textContent = `Question #${i}: analyze recursion complexity`;
+  }
   const r = new FakeElement('model-response');
   r.textContent = `Answer #${i}: O(n log n)`;
   turn.appendChild(q);
@@ -304,10 +319,15 @@ assert.equal(initialCollapsed.length, 94);
 assert.ok(initialTurns[99].classList.contains('gp-last-turn'), 'Last turn should have .gp-last-turn');
 assert.ok(!initialTurns[98].classList.contains('gp-last-turn'));
 
-// 检查折叠后使用 hidden="until-found" 与原生 <button>
+// 检查折叠后使用 hidden="until-found" 与原生 <button>，且摘要不重复读屏隐藏标题
 const firstBar = initialTurns[0].querySelector(':scope > .gp-turn-bar');
 assert.equal(firstBar.tagName, 'BUTTON');
 assert.equal(firstBar.getAttribute('aria-expanded'), 'false');
+assert.equal(
+  firstBar.querySelector('.gp-turn-preview').textContent,
+  'PC → AR是什么意思',
+  'Preview should use visible .query-text-line without screen-reader duplicate'
+);
 assert.equal(initialTurns[0].children[1].getAttribute('hidden'), 'until-found');
 
 // 重置前 94 轮及其子节点的 mutation 计数，然后新增第 101 轮

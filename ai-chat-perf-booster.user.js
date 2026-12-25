@@ -2,7 +2,7 @@
 // @name         AI 网页版长对话防卡顿优化器（Gemini & ChatGPT）
 // @name:en      AI Chat Web Performance Booster (Gemini & ChatGPT)
 // @namespace    https://github.com/osuphi/ai-chat-perf-booster
-// @version      3.2.1
+// @version      3.2.2
 // @description  深度优化 Gemini 与 ChatGPT 网页版长对话、数学公式及侧边栏滚动卡顿：Gemini 增量零冗余轮次虚拟化与侧边栏防重排；ChatGPT 拦截 OpenAI currentCSSZoom 强制重排与 KaTeX 警告风暴、移除滚动区模糊与 ScrollTimeline 动画、支持 Ctrl+F 自动展开的超长回复折叠（hidden="until-found"）及三档优化预设
 // @description:en Fix Gemini & ChatGPT web lag in long conversations, heavy KaTeX math threads, and sidebar scrolling with currentCSSZoom reflow guard, KaTeX warning storm suppression, compositor-friendly scrolling, Ctrl+F searchable folding (hidden="until-found"), and preset modes.
 // @author       osuphi
@@ -992,7 +992,20 @@
   // =========================================================================
   function getTurnPreview(turnEl) {
     const q = turnEl.querySelector(GEMINI_SELECTORS.userQuery);
-    const raw = (q ? q.textContent : '') || '';
+    if (!q) return '历史对话轮次';
+
+    // 优先读取可见的 .query-text-line，避免混入 Gemini 读屏专用的
+    // <h5 class="cdk-visually-hidden screen-reader-user-query-label">你说 ...</h5> 导致文本重复
+    let raw = '';
+    if (typeof q.querySelectorAll === 'function') {
+      const lines = Array.from(q.querySelectorAll('.query-text-line'));
+      if (lines.length > 0) {
+        raw = lines.map((el) => el.textContent || '').join(' ');
+      }
+    }
+    if (!raw) {
+      raw = q.textContent || '';
+    }
     const cleaned = raw.replace(/\s+/g, ' ').trim();
     if (!cleaned) return '历史对话轮次';
     return cleaned.length > 42 ? cleaned.slice(0, 42) + '…' : cleaned;
